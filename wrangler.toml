@@ -1,0 +1,30 @@
+name = "bubble-emoji-cloud"
+main = "src/index.ts"
+compatibility_date = "2026-12-22"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+APP_NAME = "BUBBLE Emoji Cloud"
+APP_ENV = "development"
+API_VERSION = "v1"
+QUOTA_TIMEZONE = "Asia/Kolkata"
+QUOTA_RESET_HOUR = "4"
+QUOTA_RESET_MINUTE = "0"
+SESSION_COOKIE_NAME = "bubble_session"
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = "false"
+SESSION_TTL_SECONDS = "2592000"
+MAX_UPLOAD_BYTES = "52428800"
+MAX_ARCHIVE_BYTES = "104857600"
+GITHUB_REPO = "Knox-knx/bubble-emoji-assets"
+GITHUB_BRANCH = "main"
+
+[observability]
+enabled = true
+# ---------------------------------------------------------------------------
+# D1 Database
+# ---------------------------------------------------------------------------
+[[d1_databases]]
+binding = "DB"
+database_name = "bubble-emoji-cloud"
+database_id = "3fa46e3a-557c-49f3-b7c8-3ad00296756a"  # Remote D1 database (created for deployment)

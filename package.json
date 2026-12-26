@@ -1,0 +1,30 @@
+{
+  "name": "bubble-emoji-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BUBBLE Emoji Cloud - Animated Emoji Hosting, Catalogue & Developer API Platform",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create bubble-emoji-cloud",
+    "db:migrate": "wrangler d1 migrations apply bubble-emoji-cloud --local",
+    "db:migrate:remote": "wrangler d1 migrations apply bubble-emoji-cloud",
+    "db:seed": "wrangler d1 execute bubble-emoji-cloud --local --file=./seed.sql",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:ui": "echo 'UI is static assets served by the Worker'",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "hono": "^4.7.5",
+    "jszip": "^3.10.2",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^4.20250109.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.176.2"
+  }
+}
