@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Create account — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<div class="container" style="max-width:440px;margin:4rem auto">
+  <a href="/" style="display:inline-flex;align-items:center;gap:0.5rem;color:var(--text);font-weight:800;margin-bottom:2rem"><div class="brand-mark" style="width:24px;height:24px;font-size:0.9rem">B</div>BUBBLE Emoji Cloud</a>
+
+  <div class="card">
+    <h2 style="margin-bottom:0.25rem;font-size:1.35rem">Create your developer account</h2>
+    <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1.5rem">Start with the Free plan — 10,000 emoji uses and 1,000 searches per day.</p>
+
+    <form id="registerForm" class="form-grid">
+      <div class="form-group" style="grid-column:1/-1">
+        <label>Email address</label>
+        <input type="email" name="email" required placeholder="you@example.com">
+      </div>
+      <div class="form-group" style="grid-column:1/-1">
+        <label>Full name</label>
+        <input type="text" name="name" placeholder="Your name">
+      </div>
+      <div class="form-group" style="grid-column:1/-1">
+        <label>Password</label>
+        <input type="password" name="password" required placeholder="••••••••" minlength="8">
+        <span style="font-size:0.78rem;color:var(--text-dim)">Minimum 8 characters</span>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%">Create account</button>
+    </form>
+    <p style="margin-top:1rem;color:var(--text-muted);font-size:0.88rem">Already have an account? <a href="/login.html" style="color:var(--cyan)">Sign in</a></p>
+  </div>
+  <div id="msg" style="margin-top:1rem"></div>
+</div>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:1.5rem 0;color:var(--text-muted);font-size:0.8rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Create account
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+document.getElementById("registerForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await window.Bubble.api("/api/v1/auth/register", {
+    method: "POST",
+    body: { email: fd.get("email"), password: fd.get("password"), name: fd.get("name") || undefined }
+  });
+  const msg = document.getElementById("msg");
+  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${res.data.error || "Registration failed"}</div>`; return; }
+  msg.innerHTML = `<div class="alert alert-success">Account created — redirecting…</div>`;
+  setTimeout(() => { location.href = "/dashboard.html"; }, 600);
+});
+</script>
+</body>
+</html>

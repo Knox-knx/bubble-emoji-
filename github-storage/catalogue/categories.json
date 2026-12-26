@@ -1,1 +1,57 @@
-[]
+[
+  {
+    "name": "Celebration",
+    "slug": "celebration",
+    "description": "Birthday and festive animated emojis"
+  },
+  {
+    "name": "Expressions",
+    "slug": "expressions",
+    "description": "Expressive faces, reactions, and mashup emojis"
+  },
+  {
+    "name": "Applications",
+    "slug": "applications",
+    "description": "App, brand, and platform icons"
+  },
+  {
+    "name": "Gaming",
+    "slug": "gaming",
+    "description": "Gaming slang, reactions, and icon emojis"
+  },
+  {
+    "name": "Finance",
+    "slug": "finance",
+    "description": "Money, currency, and finance emojis"
+  },
+  {
+    "name": "News & Symbols",
+    "slug": "news",
+    "description": "Alerts, symbols, statuses, and news indicators"
+  },
+  {
+    "name": "Movies & Icons",
+    "slug": "movies",
+    "description": "Pop culture, superhero, and movie icons"
+  },
+  {
+    "name": "Education",
+    "slug": "education",
+    "description": "Periodic table and science emojis"
+  },
+  {
+    "name": "Typography",
+    "slug": "typography",
+    "description": "Animated matrix letters and font glyphs"
+  },
+  {
+    "name": "Monochrome",
+    "slug": "monochrome",
+    "description": "Minimalist black-and-white monochrome emojis"
+  },
+  {
+    "name": "Community",
+    "slug": "community",
+    "description": "Community sticker and emoji collections"
+  }
+]

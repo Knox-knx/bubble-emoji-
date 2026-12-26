@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin panel — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+    </ul></nav>
+    <div class="nav-actions"><a href="/login.html" class="btn btn-primary">Sign in</a></div>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <h2 style="font-size:1.25rem;font-weight:800;margin-bottom:1rem">Administrator panel</h2>
+    <div class="card">
+      <div id="adminStatus" style="color:var(--text-muted)">Checking admin access…</div>
+      <div style="margin-top:1rem">
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem">Admin functions</h3>
+        <p style="color:var(--text-muted);font-size:0.9rem;max-width:600px">Admin access is separate from developer accounts and requires a business-tier account (administrator role). Functions include user management, emoji/pack moderation, platform analytics, and audit logs.</p>
+        <button class="btn btn-primary" onclick="checkAdmin()" style="margin-top:0.75rem">Check admin health</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Administrator panel
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+async function checkAdmin() {
+  const el = document.getElementById("adminStatus");
+  const res = await window.Bubble.api("/api/v1/admin/health", { method: "POST" });
+  if (res.ok) el.innerHTML = `<span style="color:var(--cyan);font-weight:700">Admin access OK</span> — ${res.data.status}`;
+  else el.innerHTML = `<span style="color:#f87171;font-weight:700">Access denied</span> — ${res.data.error || res.status}`;
+}
+</script>
+</body>
+</html>

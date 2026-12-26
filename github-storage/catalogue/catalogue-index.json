@@ -1,7 +1,20 @@
 {
   "total_entries": 1594,
   "total_packs": 18,
-  "categories": [],
+  "total_relations": 1782,
+  "categories": [
+    "celebration",
+    "expressions",
+    "applications",
+    "gaming",
+    "finance",
+    "news",
+    "movies",
+    "education",
+    "typography",
+    "monochrome",
+    "community"
+  ],
   "formats": [
     "tgs",
     "webm",

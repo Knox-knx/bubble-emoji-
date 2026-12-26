@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BUBBLE Emoji Cloud — One cloud. Every emoji. Every application.</title>
+<link rel="stylesheet" href="/css/style.css">
+<style>
+.hero-glow { position: absolute; inset: -20% -20% -20% -20%; background: radial-gradient(600px circle at 20% 30%, rgba(34,211,238,0.12), transparent 50%), radial-gradient(500px circle at 80% 70%, rgba(168,85,247,0.1), transparent 50%); z-index: 0; }
+.hero pre { font-size: 0.82rem; background: #030712; border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; overflow: auto; color: #67e8f9; margin-top: 1rem; }
+.hero code { color: var(--cyan); }
+</style>
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/pricing.html">Pricing</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+      <li><a href="/status.html">Status</a></li>
+    </ul></nav>
+    <div class="nav-actions">
+      <a href="/register.html" class="btn btn-outline">Create account</a>
+      <a href="/login.html" class="btn btn-primary">Sign in</a>
+    </div>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="hero-glow"></div>
+  <div class="container">
+    <div class="hero-content">
+      <div class="hero-eyebrow">Animated emoji hosting &amp; developer API</div>
+      <h1>Emoji infrastructure for <span class="accent">every application</span></h1>
+      <p class="lead">A shared, CDN-backed catalogue of animated emoji for BUBBLE Chat and any developer. Host, search, import, and deliver emoji through one API — without storing thousands of files yourself.</p>
+      <div class="hero-actions">
+        <a href="/explore.html" class="btn btn-primary">Browse the catalogue</a>
+        <a href="/docs.html" class="btn btn-outline">Read the API docs</a>
+      </div>
+      <div class="hero-stats">
+        <div class="stat"><div class="v">10,000</div><div class="l">free emoji uses/day</div></div>
+        <div class="stat"><div class="v">250,000</div><div class="l">pro emoji uses/day</div></div>
+        <div class="stat"><div class="v">10,000,000</div><div class="l">business emoji uses/day</div></div>
+      </div>
+      <pre>fetch("https://api.emoji.example.com/api/v1/emojis", {
+  headers: { Authorization: "Bearer bbl_live_..." }
+})</pre>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="padding-top:2rem">
+  <div class="section-head">
+    <h2>How it works</h2>
+    <p>Register a developer account, create an API key, and start resolving emoji through the API.</p>
+  </div>
+  <div class="grid-3">
+    <div class="card">
+      <div style="font-size:1.5rem;color:var(--cyan);margin-bottom:0.75rem">1</div>
+      <h3 style="margin-bottom:0.5rem">Create an account</h3>
+      <p style="color:var(--text-muted);font-size:0.9rem">Register with email, verify, and get a free developer account with 10,000 emoji uses per day.</p>
+    </div>
+    <div class="card">
+      <div style="font-size:1.5rem;color:var(--purple);margin-bottom:0.75rem">2</div>
+      <h3 style="margin-bottom:0.5rem">Create an API key</h3>
+      <p style="color:var(--text-muted);font-size:0.9rem">Generate a <code>bbl_live_</code> key from the dashboard. The secret is shown once — store it securely.</p>
+    </div>
+    <div class="card">
+      <div style="font-size:1.5rem;color:var(--gold);margin-bottom:0.75rem">3</div>
+      <h3 style="margin-bottom:0.5rem">Fetch emoji</h3>
+      <p style="color:var(--text-muted);font-size:0.9rem">Call <code>GET /api/v1/emojis/:id/asset</code> with your key. Usage counts against your daily quota.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container footer-grid">
+    <div>
+      <div class="brand" style="font-size:1.1rem"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+      <p style="color:var(--text-muted);font-size:0.85rem;margin-top:0.5rem">Centralised animated emoji hosting, catalogue &amp; developer API platform.</p>
+    </div>
+    <div>
+      <h4>Product</h4><ul>
+        <li><a href="/explore.html">Catalogue</a></li>
+        <li><a href="/pricing.html">Pricing</a></li>
+        <li><a href="/docs.html">Documentation</a></li>
+        <li><a href="/status.html">System status</a></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Developers</h4><ul>
+        <li><a href="/register.html">Sign up</a></li>
+        <li><a href="/login.html">Sign in</a></li>
+        <li><a href="/docs.html">API reference</a></li>
+        <li><a href="/docs.html#integrating">BUBBLE integration</a></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Legal</h4><ul>
+        <li><a href="/privacy.html">Privacy</a></li>
+        <li><a href="/terms.html">Terms</a></li>
+        <li><a href="/contact.html">Contact</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="container" style="border-top:1px solid var(--border);padding-top:1.5rem;color:var(--text-dim);font-size:0.8rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Independent service &middot; Not affiliated with Telegram
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+</body>
+</html>

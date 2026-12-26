@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title id="pageTitle">Emoji — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/pricing.html">Pricing</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+      <li><a href="/status.html">Status</a></li>
+    </ul></nav>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <div class="detail-grid">
+      <div>
+        <div class="preview-large" id="previewContainer">
+          <div id="preview" class="fallback" style="font-size:2rem">Loading…</div>
+        </div>
+        <div style="margin-top:1rem;display:flex;gap:0.5rem;flex-wrap:wrap">
+          <span class="badge" id="fmtBadge" style="background:var(--surface-hover);color:var(--cyan)">format</span>
+          <span class="badge" id="animBadge">static</span>
+          <span class="badge" id="statBadge">published</span>
+          <span class="badge" id="cdnBadge" style="background:var(--surface-hover);color:var(--purple)">github</span>
+        </div>
+      </div>
+      <div>
+        <h1 id="eName" style="font-size:1.75rem;font-weight:800;letter-spacing:-0.02em;margin-bottom:0.5rem">Emoji</h1>
+        <div style="font-family:ui-monospace,monospace;font-size:0.85rem;color:var(--text-muted);margin-bottom:1rem" id="eSlug"></div>
+        <p id="eDesc" style="color:var(--text-muted);font-size:0.95rem;line-height:1.7;margin-bottom:1.5rem"></p>
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1.5rem">
+          <span style="font-size:0.85rem;color:var(--text-muted)">Size <span id="eSize" style="color:var(--text)">—</span></span>
+          <span style="font-size:0.85rem;color:var(--text-muted)">Category <span id="eCat" style="color:var(--text)">—</span></span>
+          <span style="font-size:0.85rem;color:var(--text-muted)">SHA-256 <code id="eSha" style="color:var(--cyan);font-size:0.75rem">—</code></span>
+        </div>
+        <div class="card" style="padding:1rem;margin-bottom:1rem">
+          <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:0.35rem">Primary CDN URL (jsDelivr)</div>
+          <code id="eAssetUrl" style="word-break:break-all;font-size:0.8rem;color:var(--cyan)">—</code>
+          <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;margin:0.85rem 0 0.35rem">Fallback URL (GitHub Raw)</div>
+          <code id="eRawUrl" style="word-break:break-all;font-size:0.8rem;color:var(--text)">—</code>
+          <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;margin:0.85rem 0 0.35rem">Worker Streaming Proxy</div>
+          <code id="eProxyUrl" style="word-break:break-all;font-size:0.8rem;color:var(--purple)">—</code>
+        </div>
+        <div style="display:flex;gap:0.75rem;flex-wrap:wrap">
+          <button id="copyBtn" class="btn btn-primary" type="button">Copy CDN URL</button>
+          <a id="openFileBtn" class="btn btn-outline" target="_blank" rel="noopener">Open asset file</a>
+          <a href="/explore.html" class="btn btn-ghost">Back to catalogue</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Emoji details
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+const id = new URLSearchParams(location.search).get("id");
+const title = document.getElementById("pageTitle");
+
+async function init() {
+  if (!id) {
+    document.getElementById("eName").textContent = "No emoji specified";
+    return;
+  }
+  const res = await window.Bubble.api(`/api/v1/emojis/${encodeURIComponent(id)}`);
+  if (!res.ok || !res.data || !res.data.emoji) {
+    document.getElementById("eName").textContent = "Emoji not found";
+    document.getElementById("preview").textContent = "404";
+    return;
+  }
+  const e = res.data.emoji;
+  const fmt = (e.format || "").toLowerCase();
+  const isAnimated = fmt === "tgs" || fmt === "webm" || fmt === "gif" || Boolean(e.animated);
+  const proxyUrl = window.Bubble.getAssetProxyUrl(e);
+
+  title.textContent = `${e.name} — BUBBLE Emoji Cloud`;
+  document.getElementById("eName").textContent = e.name || e.id;
+  document.getElementById("eSlug").textContent = e.slug || e.id;
+  document.getElementById("eDesc").textContent = `Published ${fmt.toUpperCase()} emoji in the ${e.category || "general"} category. Served from GitHub storage with CDN caching.`;
+  document.getElementById("eSize").textContent = window.Bubble.formatBytes(e.file_size);
+  document.getElementById("eCat").textContent = e.category || "general";
+  document.getElementById("eSha").textContent = (e.sha256 || "").slice(0, 16) + "…";
+  document.getElementById("fmtBadge").textContent = fmt.toUpperCase();
+  document.getElementById("animBadge").textContent = isAnimated ? "animated" : "static";
+  document.getElementById("statBadge").textContent = e.status || "published";
+  document.getElementById("cdnBadge").textContent = e.cdn_provider || "github";
+
+  document.getElementById("eAssetUrl").textContent = e.asset_url || "—";
+  document.getElementById("eRawUrl").textContent = e.raw_url || "—";
+  document.getElementById("eProxyUrl").textContent = proxyUrl;
+  document.getElementById("openFileBtn").href = proxyUrl;
+  document.getElementById("copyBtn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(e.asset_url || proxyUrl);
+      window.Bubble.toast("Copied CDN URL to clipboard");
+    } catch {
+      window.Bubble.toast("Copy failed — select URL above", "error");
+    }
+  });
+
+  const preview = document.getElementById("preview");
+  preview.innerHTML = "";
+  if (fmt === "png" || fmt === "webp" || fmt === "gif") {
+    const img = document.createElement("img");
+    img.src = proxyUrl;
+    img.alt = e.name || "Emoji";
+    img.style.cssText = "max-width:100%;max-height:100%;display:block";
+    preview.appendChild(img);
+  } else if (fmt === "webm") {
+    const vid = document.createElement("video");
+    vid.src = proxyUrl;
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.style.cssText = "max-width:100%;max-height:100%;display:block";
+    preview.appendChild(vid);
+  } else {
+    const box = document.createElement("div");
+    box.style.cssText = "text-align:center;color:var(--text-muted);padding:1rem";
+    const heading = document.createElement("div");
+    heading.style.cssText = "font-size:1.1rem;color:var(--cyan);font-weight:700";
+    heading.textContent = `${e.name} (${fmt.toUpperCase()})`;
+    const sub = document.createElement("div");
+    sub.style.cssText = "font-size:0.8rem;margin-top:0.5rem";
+    sub.textContent = "Gzip-compressed Lottie sticker — render with pako/DecompressionStream + lottie-web in Bubble Chats.";
+    box.appendChild(heading);
+    box.appendChild(sub);
+    preview.appendChild(box);
+  }
+}
+init();
+</script>
+</body>
+</html>

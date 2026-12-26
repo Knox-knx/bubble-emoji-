@@ -9,10 +9,13 @@
     "db:create": "wrangler d1 create bubble-emoji-cloud",
     "db:migrate": "wrangler d1 migrations apply bubble-emoji-cloud --local",
     "db:migrate:remote": "wrangler d1 migrations apply bubble-emoji-cloud",
-    "db:seed": "wrangler d1 execute bubble-emoji-cloud --local --file=./seed.sql",
+    "db:seed": "wrangler d1 execute bubble-emoji-cloud --local --file=./seed/bubble_d1_seed.sql",
+    "db:seed:remote": "wrangler d1 execute bubble-emoji-cloud --remote --file=./seed/bubble_d1_seed.sql",
+    "seed:generate": "python3 scripts/generate-d1-seed.py",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:ui": "echo 'UI is static assets served by the Worker'",
+    "build": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
+    "build:ui": "echo 'UI is static assets served by the Worker via [assets]'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

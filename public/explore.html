@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Explore emojis — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html" class="active">Explore</a></li>
+      <li><a href="/pricing.html">Pricing</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+      <li><a href="/status.html">Status</a></li>
+    </ul></nav>
+    <div class="nav-actions">
+      <a href="/dashboard.html" class="btn btn-ghost">Dashboard</a>
+      <a href="/login.html" class="btn btn-primary">Sign in</a>
+    </div>
+  </div>
+</header>
+
+<section class="section" style="padding-top:1rem">
+  <div class="container">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.5rem;flex-wrap:wrap">
+      <div>
+        <h2 style="font-size:1.5rem;font-weight:800;letter-spacing:-0.02em">Emoji catalogue</h2>
+        <p id="catalogueStats" style="color:var(--text-muted);font-size:0.9rem">Browse emojis served from GitHub storage + D1 metadata.</p>
+      </div>
+      <div class="glass" style="padding:0.65rem 1rem;display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap">
+        <input id="searchInput" type="search" placeholder="Search emojis..." style="background:#030712;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:0.35rem 0.65rem;font-size:0.85rem;min-width:170px">
+        <select id="filterCategory" style="background:#030712;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:0.35rem 0.6rem;font-size:0.85rem">
+          <option value="">All categories</option>
+        </select>
+        <select id="filterFormat" style="background:#030712;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:0.35rem 0.6rem;font-size:0.85rem">
+          <option value="">All formats</option>
+          <option value="tgs">TGS (Animated)</option>
+          <option value="webp">WEBP</option>
+          <option value="webm">WEBM (Video)</option>
+        </select>
+        <select id="filterPack" style="background:#030712;border:1px solid var(--border);color:var(--text);border-radius:8px;padding:0.35rem 0.6rem;font-size:0.85rem;max-width:210px">
+          <option value="">All packs</option>
+        </select>
+      </div>
+    </div>
+
+    <div id="emojiGrid" class="emoji-grid"></div>
+    <div id="empty" style="display:none;text-align:center;color:var(--text-muted);padding:3rem">No emoji found.</div>
+    <div id="pagination" style="display:flex;justify-content:center;gap:0.5rem;margin-top:2rem"></div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; GitHub Storage + D1 Catalogue
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+const grid = document.getElementById("emojiGrid");
+const empty = document.getElementById("empty");
+const statsEl = document.getElementById("catalogueStats");
+const searchInput = document.getElementById("searchInput");
+const catSelect = document.getElementById("filterCategory");
+const fmtSelect = document.getElementById("filterFormat");
+const packSelect = document.getElementById("filterPack");
+let page = 1;
+let searchTimer = null;
+
+async function loadFilters() {
+  const res = await window.Bubble.api("/api/v1/bubble/bootstrap");
+  if (!res.ok || !res.data) return;
+  const { stats, categories, packs } = res.data;
+  if (stats) {
+    statsEl.textContent = `${stats.total_emojis} published emojis across ${stats.total_packs} packs and ${stats.total_categories} categories.`;
+  }
+  (categories || []).forEach(c => {
+    const opt = document.createElement("option");
+    opt.value = c.slug;
+    opt.textContent = `${c.name} (${c.emoji_count ?? 0})`;
+    catSelect.appendChild(opt);
+  });
+  (packs || []).forEach(p => {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = `${p.name} (${p.emoji_count ?? p.file_count ?? 0})`;
+    packSelect.appendChild(opt);
+  });
+}
+
+async function load() {
+  grid.innerHTML = "";
+  empty.style.display = "none";
+  const params = new URLSearchParams({ page, page_size: 24 });
+  const q = searchInput.value.trim();
+  if (q) params.set("q", q);
+  if (catSelect.value) params.set("category", catSelect.value);
+  if (fmtSelect.value) params.set("format", fmtSelect.value);
+  if (packSelect.value) params.set("pack_id", packSelect.value);
+
+  const res = await window.Bubble.api(`/api/v1/emojis?${params}`);
+  if (!res.ok || !res.data) {
+    empty.textContent = "Unable to load catalogue.";
+    empty.style.display = "block";
+    document.getElementById("pagination").innerHTML = "";
+    return;
+  }
+  const emojis = res.data.emojis || [];
+  const meta = res.data.meta || { page, total_pages: 1, has_prev: false, has_next: false };
+  if (!emojis.length) {
+    empty.textContent = "No emoji matched your filters.";
+    empty.style.display = "block";
+    document.getElementById("pagination").innerHTML = "";
+    return;
+  }
+  emojis.forEach(e => grid.appendChild(window.Bubble.renderEmojiCard(e)));
+  buildPagination(meta);
+}
+
+function buildPagination(meta) {
+  const p = document.getElementById("pagination");
+  p.innerHTML = "";
+  const btn = (label, pg, disabled) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.disabled = disabled;
+    b.className = "btn btn-ghost";
+    b.onclick = () => { if (!disabled) { page = pg; load(); } };
+    p.appendChild(b);
+  };
+  btn("« Previous", meta.page - 1, !meta.has_prev);
+  btn(`${meta.page} / ${meta.total_pages}`, meta.page, true);
+  btn("Next »", meta.page + 1, !meta.has_next);
+}
+
+searchInput.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { page = 1; load(); }, 250);
+});
+catSelect.addEventListener("change", () => { page = 1; load(); });
+fmtSelect.addEventListener("change", () => { page = 1; load(); });
+packSelect.addEventListener("change", () => { page = 1; load(); });
+
+loadFilters();
+load();
+</script>
+</body>
+</html>

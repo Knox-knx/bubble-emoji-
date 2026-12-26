@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sign in — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<div class="container" style="max-width:440px;margin:4rem auto">
+  <a href="/" style="display:inline-flex;align-items:center;gap:0.5rem;color:var(--text);font-weight:800;margin-bottom:2rem"><div class="brand-mark" style="width:24px;height:24px;font-size:0.9rem">B</div>BUBBLE Emoji Cloud</a>
+
+  <div class="card">
+    <h2 style="margin-bottom:0.25rem;font-size:1.35rem">Sign in</h2>
+    <p style="color:var(--text-muted);font-size:0.9rem;margin-bottom:1.5rem">Welcome back. Enter your developer account credentials.</p>
+
+    <form id="loginForm" class="form-grid">
+      <div class="form-group" style="grid-column:1/-1">
+        <label>Email address</label>
+        <input type="email" name="email" required placeholder="you@example.com">
+      </div>
+      <div class="form-group" style="grid-column:1/-1">
+        <label>Password</label>
+        <input type="password" name="password" required placeholder="••••••••">
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100">Sign in</button>
+    </form>
+    <p style="margin-top:1rem;color:var(--text-muted);font-size:0.88rem">Don't have an account? <a href="/register.html" style="color:var(--cyan)">Create one</a></p>
+  </div>
+  <div id="msg" style="margin-top:1rem"></div>
+</div>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:1.5rem 0;color:var(--text-muted);font-size:0.8rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Sign in
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await window.Bubble.api("/api/v1/auth/login", {
+    method: "POST",
+    body: { email: fd.get("email"), password: fd.get("password") }
+  });
+  const msg = document.getElementById("msg");
+  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${res.data.error || "Login failed"}</div>`; return; }
+  msg.innerHTML = `<div class="alert alert-success">Signed in — redirecting…</div>`;
+  setTimeout(() => { location.href = "/dashboard.html"; }, 600);
+});
+</script>
+</body>
+</html>

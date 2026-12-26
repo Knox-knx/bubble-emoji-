@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>API keys — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/dashboard.html">Dashboard</a></li>
+      <li><a href="/keys.html" class="active">API keys</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+    </ul></nav>
+    <div class="nav-actions"><a href="/login.html" class="btn btn-primary">Sign in</a></div>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1.5rem">
+      <div>
+        <h2 style="font-size:1.25rem;font-weight:800">API keys</h2>
+        <p style="color:var(--text-muted);font-size:0.9">Create, rotate, and revoke keys. Secrets are shown once at creation.</p>
+      </div>
+      <a href="/dashboard.html" class="btn btn-primary">Create key</a>
+    </div>
+    <div class="card" id="keysList">
+      <p style="color:var(--text-muted)">Loading…</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; API keys
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+async function init() {
+  const res = await window.Bubble.api("/api/v1/keys");
+  const list = document.getElementById("keysList");
+  if (!res.ok) { list.innerHTML = `<p style="color:var(--text-muted)">Sign in to view keys.</p>`; return; }
+  const keys = res.data.keys || [];
+  if (!keys.length) { list.innerHTML = `<p style="color:var(--text-muted)">No API keys yet.</p>`; return; }
+  list.innerHTML = `<table><thead><tr><th>Name</th><th>Prefix</th><th>Per-key cap</th><th>Last used</th><th>Created</th><th>Actions</th></tr></thead><tbody>${keys.map(k => `
+    <tr>
+      <td>${window.Bubble.escapeHtml(k.name)}</td>
+      <td style="font-family:ui-monospace,monospace;font-size:0.85rem">${k.key_prefix}…</td>
+      <td>${k.per_key_limit !== null ? k.per_key_limit : "shared pool"}</td>
+      <td>${k.last_used_at ? window.Bubble.relativeTime(k.last_used_at) : "—"}</td>
+      <td>${window.Bubble.relativeTime(k.created_at)}</td>
+      <td>
+        <button class="btn btn-danger btn-sm" onclick="rotateKey('${k.id}')">Rotate</button>
+        <button class="btn btn-danger btn-sm" onclick="revokeKey('${k.id}')">Revoke</button>
+      </td>
+    </tr>
+  `).join("")}</tbody></table>`;
+}
+
+async function rotateKey(id) {
+  if (!confirm("Rotate this key? The old key will be revoked and a new secret issued.")) return;
+  const res = await window.Bubble.api(`/api/v1/keys/${id}/rotate`, { method: "POST" });
+  if (!res.ok) { alert(res.data.error || "Rotate failed"); return; }
+  const secret = res.data.secret;
+  if (confirm(`New secret issued:\n${secret}\n\nCopy it now — it won't be shown again.`)) {}
+  init();
+}
+
+async function revokeKey(id) {
+  if (!confirm("Revoke this key?")) return;
+  const res = await window.Bubble.api(`/api/v1/keys/${id}`, { method: "DELETE" });
+  if (res.ok) { window.Bubble.toast("Key revoked"); init(); }
+  else window.Bubble.toast("Revoke failed: " + (res.data.error || "unknown"), "error");
+}
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Usage — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/dashboard.html">Dashboard</a></li>
+      <li><a href="/keys.html">API keys</a></li>
+      <li><a href="/usage.html" class="active">Usage</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+    </ul></nav>
+    <div class="nav-actions"><a href="/login.html" class="btn btn-primary">Sign in</a></div>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <h2 style="font-size:1.25rem;font-weight:800;margin-bottom:1rem">Usage</h2>
+    <div class="card" id="current" style="margin-bottom:1.5rem">
+      <p style="color:var(--text-muted);font-size:0.9rem">Loading current usage…</p>
+    </div>
+    <div class="card">
+      <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.75rem">Usage history (per quota period)</h3>
+      <div class="table-wrap" id="historyWrap"><p style="color:var(--text-muted)">Loading…</p></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Usage
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+async function init() {
+  const res = await window.Bubble.api("/api/v1/account");
+  const cur = document.getElementById("current");
+  if (!res.ok) { cur.innerHTML = `<p style="color:var(--text-muted)">Sign in to view usage.</p>`; return; }
+  const q = res.data.quota || {};
+  cur.innerHTML = `
+    <div style="display:flex;gap:1.5rem;flex-wrap:wrap">
+      <div style="flex:1;min-width:160px;background:#0b1220;border:1px solid var(--border);border-radius:10px;padding:1rem">
+        <div style="font-size:0.78rem;color:var(--text-muted);text-transform:uppercase">Emoji limit</div>
+        <div style="font-size:1.5rem;font-weight:800">${q.emoji_limit ?? "—"}</div>
+      </div>
+      <div style="flex:1;min-width:160px;background:#0b1220;border:1px solid var(--border);border-radius:10px;padding:1rem">
+        <div style="font-size:0.78rem;color:var(--text-muted);text-transform:uppercase">Emoji used</div>
+        <div style="font-size:1.5rem;font-weight:800;color:var(--cyan)">${q.emoji_used ?? "—"}</div>
+      </div>
+      <div style="flex:1;min-width:160px;background:#0b1220;border:1px solid var(--border);border-radius:10px;padding:1rem">
+        <div style="font-size:0.78rem;color:var(--text-muted);text-transform:uppercase">Remaining</div>
+        <div style="font-size:1.5rem;font-weight:800">${q.emoji_remaining ?? "—"}</div>
+      </div>
+      <div style="flex:1;min-width:160px;background:#0b1220;border:1px solid var(--border);border-radius:10px;padding:1rem">
+        <div style="font-size:0.78rem;color:var(--text-muted);text-transform:uppercase">Search used</div>
+        <div style="font-size:1.5rem;font-weight:800">${q.search_used ?? "—"} / ${q.search_limit ?? "—"}</div>
+      </div>
+    </div>
+    <div style="margin-top:1rem;color:var(--text-muted);font-size:0.88rem">
+      Reset at ${q.reset_at ? new Date(q.reset_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}) : "—"} (Asia/Kolkata). Timezone: ${q.timezone ?? "Asia/Kolkata"}.
+    </div>
+  `;
+
+  const hres = await window.Bubble.api("/api/v1/usage/history");
+  const wrap = document.getElementById("historyWrap");
+  if (!hres.ok) { wrap.innerHTML = `<p style="color:var(--text-muted)">Unable to load history.</p>`; return; }
+  const history = hres.data.history || [];
+  if (!history.length) { wrap.innerHTML = `<p style="color:var(--text-muted)">No usage history yet.</p>`; return; }
+  wrap.innerHTML = `
+    <table>
+      <thead><tr><th>Period</th><th>Emoji used</th><th>Searches</th><th>Reset at</th></tr></thead>
+      <tbody>
+        ${history.map(h => `<tr><td>${h.period_id}</td><td>${h.emoji_used}</td><td>${h.search_used}</td><td>${new Date(h.reset_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})}</td></tr>`).join("")}
+      </tbody>
+    </table>
+  `;
+}
+init();
+</script>
+</body>
+</html>

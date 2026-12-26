@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>System status — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+      <li><a href="/status.html" class="active">Status</a></li>
+    </ul></nav>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <h2 style="font-size:1.25rem;font-weight:800;margin-bottom:1rem">System status</h2>
+    <div class="grid-3">
+      <div class="card">
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem">API Liveness</h3>
+        <div id="healthApi" class="loading" style="color:var(--text-muted)">Checking…</div>
+      </div>
+      <div class="card">
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem">D1 Readiness</h3>
+        <div id="healthReady" class="loading" style="color:var(--text-muted)">Checking…</div>
+      </div>
+      <div class="card">
+        <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem">Deep Check (D1 + GitHub)</h3>
+        <div id="healthDeep" class="loading" style="color:var(--text-muted)">Checking…</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:1.5rem">
+      <h3 style="font-size:1rem;font-weight:700;margin-bottom:0.5rem">UptimeRobot monitoring</h3>
+      <p style="color:var(--text-muted);font-size:0.9rem">All health endpoints support both <code>HEAD</code> and <code>GET</code> with <code>Cache-Control: no-store</code>. Monitor <code>/health</code> (liveness), <code>/health/ready</code> (D1 connectivity), <code>/health/deep</code> (D1 + GitHub asset origin probe), and <code>/api/v1/emojis?limit=1</code> every 5 minutes.</p>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; System status
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+async function check(path, elId) {
+  const el = document.getElementById(elId);
+  try {
+    const res = await fetch(path, { cache: "no-store" });
+    const ok = res.ok;
+    const data = await res.json().catch(() => ({}));
+    el.innerHTML = "";
+    const status = document.createElement("span");
+    status.style.cssText = `color:${ok ? "var(--cyan)" : "#f87171"};font-weight:700`;
+    status.textContent = ok ? "OK" : `FAIL (${res.status})`;
+    const detail = document.createElement("span");
+    detail.style.cssText = "color:var(--text-muted);font-size:0.85rem;margin-left:0.5rem";
+    const parts = [data.status || data.error || ""];
+    if (data.counts && data.counts.emojis !== undefined) parts.push(`${data.counts.emojis} emojis`);
+    if (data.latency_ms !== undefined) parts.push(`${data.latency_ms} ms`);
+    if (data.checks && data.checks.assets) parts.push(`assets: ${data.checks.assets}`);
+    detail.textContent = parts.filter(Boolean).join(" · ");
+    el.appendChild(status);
+    el.appendChild(detail);
+  } catch {
+    el.innerHTML = "";
+    const err = document.createElement("span");
+    err.style.cssText = "color:#f87171;font-weight:700";
+    err.textContent = "UNREACHABLE";
+    el.appendChild(err);
+  }
+}
+check("/health", "healthApi");
+check("/health/ready", "healthReady");
+check("/health/deep", "healthDeep");
+</script>
+</body>
+</html>

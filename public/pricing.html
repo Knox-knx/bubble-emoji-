@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pricing — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/pricing.html" class="active">Pricing</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+    </ul></nav>
+    <div class="nav-actions">
+      <a href="/dashboard.html" class="btn btn-ghost">Dashboard</a>
+      <a href="/login.html" class="btn btn-primary">Sign in</a>
+    </div>
+  </div>
+</header>
+
+<section class="section" style="padding-top:1rem">
+  <div class="container">
+    <div class="section-head">
+      <h2>Simple, predictable pricing</h2>
+      <p>All limits are account-wide and reset daily at 04:00 AM IST (Asia/Kolkata). Contact us for custom enterprise pricing.</p>
+    </div>
+    <div class="grid-3" id="pricingGrid">
+      <!-- cards injected -->
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="card">
+      <h2 style="margin-bottom:1rem">Quota reset</h2>
+      <p style="color:var(--text-muted);font-size:0.95rem">Every account shares the same daily reset: <strong>04:00 AM Asia/Kolkata</strong>. Both emoji and search counters reset together. The first request after a new quota period automatically initialises fresh counters — no cron or manual action required.</p>
+    </div>
+    <div class="grid-3">
+      <div class="card">
+        <h3>Free — Starter</h3><ul style="color:var(--text-muted);font-size:0.9rem;list-style:none">
+          <li>10,000 emoji uses/day</li>
+          <li>1,000 search requests/day</li>
+          <li>Limited catalogue</li>
+          <li>2 API keys (shared quota)</li>
+          <li>No official download/save</li>
+          <li>Basic support</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Pro — Premium</h3><ul style="color:var(--text-muted);font-size:0.9rem;list-style:none">
+          <li>250,000 emoji uses/day</li>
+          <li>50,000 search requests/day</li>
+          <li>Premium catalogue</li>
+          <li>Download &amp; save</li>
+          <li>5 API keys (shared quota)</li>
+          <li>High-priority support</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Business — Enterprise</h3><ul style="color:var(--text-muted);font-size:0.9rem;list-style:none">
+          <li>10,000,000 emoji uses/day</li>
+          <li>Up to 5,000,000 searches/day</li>
+          <li>All catalogues</li>
+          <li>Download &amp; save</li>
+          <li>10 API keys + per-key allocation</li>
+          <li>Enterprise support</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Pricing
+  </div>
+</footer>
+<script src="/js/app.js"></script>
+<script>
+const plans = [
+  { name: "Free — Starter", badge: "Free", price: "Free", priceNote: "forever", desc: "Limited catalogue • 10,000 emoji uses/day • 1,000 searches/day • 2 API keys • No download", features: [
+    "10,000 emoji uses/day", "1,000 searches/day", "Limited catalogue", "API emoji access", "2 API keys (shared quota)", "No official download/save", "Basic support"
+  ] },
+  { name: "Pro — Premium", badge: "Popular", price: "Contact us", priceNote: "pricing TBD", desc: "Premium catalogue • 250,000 emoji uses/day • 50,000 searches/day • Download & save • 5 API keys", featured: true, features: [
+    "250,000 emoji uses/day", "50,000 searches/day", "Premium catalogue", "Download & save", "5 API keys (shared quota)", "High-priority support"
+  ] },
+  { name: "Business — Enterprise", badge: "Enterprise", price: "Contact us", priceNote: "pricing TBD", desc: "All catalogues • 10,000,000 emoji uses/day • Up to 5,000,000 searches/day • Per-key allocation • 10 API keys", features: [
+    "10,000,000 emoji uses/day", "Up to 5,000,000 searches/day", "All catalogues", "Download & save", "10 API keys + per-key allocation", "Enterprise support"
+  ] }
+];
+const grid = document.getElementById("pricingGrid");
+plans.forEach((p, i) => {
+  const card = document.createElement("article");
+  card.className = `plan-card ${p.featured ? "featured" : ""}`;
+  card.innerHTML = `
+    <div class="plan-head">
+      <div class="plan-name">${p.name}</div>
+      ${p.badge ? `<span class="plan-badge">${p.badge}</span>` : ""}
+    </div>
+    <div class="plan-price">${p.price}<span> /mo · ${p.priceNote}</span></div>
+    <div class="plan-desc">${p.desc}</div>
+    <ul class="plan-features">${p.features.map(f => `<li class="${f.startsWith('No') ? 'no' : 'ok'}">${f}</li>`).join("")}</ul>
+    <button class="btn btn-ghost" style="width:100%">Get started</button>
+  `;
+  grid.appendChild(card);
+});
+</script>
+</body>
+</html>

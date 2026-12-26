@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>API Documentation — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+<style>
+.endpoint { display:flex; gap:0.5rem; margin:0.75rem 0; font-size:0.8rem; font-weight:700; }
+.method-get { color: #34d399; } .method-post { color: #fbbf24; } .method-delete { color: #f87171; } .method-patch { color: #93c5fd; }
+.path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #030712; border:1px solid var(--border); border-radius:6px; padding:0.15rem 0.5rem; color: var(--cyan); flex:1 }
+.endpoint-body { background:#030712;border:1px solid var(--border);border-radius:var(--radius);padding:1rem;margin-top:0.5rem;font-size:0.85rem;color:var(--text-muted);overflow:auto }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:#030712; padding:0 0.3rem; border-radius:4px; color: var(--cyan); }
+pre { background:#030712; border:1px solid var(--border); border-radius:var(--radius); padding:1rem; overflow:auto; font-size:0.85rem; }
+.notice { background:rgba(34,211,238,0.08); border:1px solid var(--cyan); border-radius:var(--radius); padding:1rem; margin:1rem 0; font-size:0.9rem; color:#67e8f9 }
+.notice.warn { background:rgba(245,158,11,0.08); border-color:var(--gold); color:#fcd34d }
+table.doc { width:100%; border-collapse:collapse; font-size:0.88rem; margin:1rem 0 }
+table.doc th { text-align:left; color:var(--text-muted); padding:0.7rem; border-bottom:1px solid var(--border) }
+table.doc td { padding:0.7rem; border-bottom:1px solid #162135; vertical-align:top }
+</style>
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/pricing.html">Pricing</a></li>
+      <li><a href="/docs.html" class="active">Docs</a></li>
+    </ul></nav>
+    <div class="nav-actions"><a href="/login.html" class="btn btn-primary">Sign in</a></div>
+  </div>
+</header>
+
+<section class="section">
+  <div class="container">
+    <h2 style="font-size:1.75rem;font-weight:800;letter-spacing:-0.02em;margin-bottom:1rem">API reference</h2>
+    <p style="color:var(--text-muted);margin-bottom:1.5rem">Base path: <code>/api/v1</code>. All requests returning data use JSON. Errors use a consistent envelope.</p>
+
+    <div class="notice">Authentication: session cookie for the dashboard, or <code>Authorization: Bearer bbl_live_...</code> for API keys. API keys are created in the dashboard and the secret is shown once.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Authentication</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/account</span></div>
+    <div class="endpoint-body">Current developer account, plan, and quota usage. Requires session auth.</div>
+
+    <div class="endpoint"><span class="method-post">POST</span><span class="path">/api/v1/auth/register</span></div>
+    <div class="endpoint-body">Body: <code>{ email, password, name? }</code>. Creates a free developer account.</div>
+
+    <div class="endpoint"><span class="method-post">POST</span><span class="path">/api/v1/auth/login</span></div>
+    <div class="endpoint-body">Body: <code>{ email, password }</code>. Sets a session cookie.</div>
+
+    <div class="endpoint"><span class="method-post">POST</span><span class="path">/api/v1/auth/logout</span></div>
+    <div class="endpoint-body">Clears the session cookie.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">API keys</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/keys</span></div>
+    <div class="endpoint-body">List your API keys (secrets never returned).</div>
+
+    <div class="endpoint"><span class="method-post">POST</span><span class="path">/api/v1/keys</span></div>
+    <div class="endpoint-body">Body: <code>{ name, application_id?, per_key_limit? }</code>. Returns the full secret once.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/keys/:id</span></div>
+    <div class="endpoint-body">Get a single key's metadata.</div>
+
+    <div class="endpoint"><span class="method-patch">PATCH</span><span class="path">/api/v1/keys/:id</span></div>
+    <div class="endpoint-body">Update name or optional per-key cap.</div>
+
+    <div class="endpoint"><span class="method-delete">DELETE</span><span class="path">/api/v1/keys/:id</span></div>
+    <div class="endpoint-body">Revoke a key.</div>
+
+    <div class="endpoint"><span class="method-post">POST</span><span class="path">/api/v1/keys/:id/rotate</span></div>
+    <div class="endpoint-body">Rotate a key: revokes the old and issues a new secret with the same attributes.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Emoji catalogue</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis</span></div>
+    <div class="endpoint-body">Query: <code>?category, pack, status, page, page_size</code>. Public browse of published emoji (no quota).</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/:id</span></div>
+    <div class="endpoint-body">Emoji metadata (preview). No quota.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/:id/asset</span></div>
+    <div class="endpoint-body">Authorised emoji fetch — <strong>counts 1 emoji use</strong>. Requires API key.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/:id/download</span></div>
+    <div class="endpoint-body">Authorised download (Pro/Business). Short-lived signed URL. Counts 1 emoji use.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/featured</span></div>
+    <div class="endpoint-body">Recently featured emoji.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/recent</span></div>
+    <div class="endpoint-body">Recently added emoji.</div>
+
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/emojis/popular</span></div>
+    <div class="endpoint-body">Popular emoji.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Search</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/search</span></div>
+    <div class="endpoint-body">Query: <code>?q, category, pack, tag, page, page_size</code>. <strong>Counts 1 search request</strong>. Requires API key.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Packs</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/packs</span></div>
+    <div class="endpoint-body">List packs.</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/packs/:id</span></div>
+    <div class="endpoint-body">Pack details.</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/packs/:id/emojis</span></div>
+    <div class="endpoint-body">Emoji in a pack (paginated).</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Usage</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/usage</span></div>
+    <div class="endpoint-body">Current quota usage and reset time.</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/usage/history</span></div>
+    <div class="endpoint-body">Per-period usage history.</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/api/v1/usage/keys</span></div>
+    <div class="endpoint-body">Per-key last-used info.</div>
+
+    <h3 style="margin:2rem 0 0.75rem">Health</h3>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/health</span></div>
+    <div class="endpoint-body">Worker availability.</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/health/ready</span></div>
+    <div class="endpoint-body">Dependency readiness (D1, R2).</div>
+    <div class="endpoint"><span class="method-get">GET</span><span class="path">/health/deep</span></div>
+    <div class="endpoint-body">Controlled deep dependency checks.</div>
+
+    <h3 id="integrating" style="margin:2rem 0 0.75rem">BUBBLE integration</h3>
+    <div class="notice">BUBBLE is the first API client but the platform is independent — no BUBBLE backend dependency. Use a server-side proxy for browser apps; never embed a live developer key in frontend code.</div>
+    <pre>const API_KEY = "bbl_live_..."; // server-side only
+const res = await fetch("https://api.emoji.example.com/api/v1/emojis", {
+  headers: { Authorization: `Bearer ${API_KEY}" }
+});
+const data = await res.json();</pre>
+
+    <h3 style="margin:2rem 0 0.75rem">Error envelope</h3>
+    <pre>{ "success": false, "error": "DAILY_LIMIT_EXCEEDED", "message": "Your daily emoji allowance has been reached.", "plan": "free", "limit": 10000, "used": 10000, "remaining": 0, "reset_at": "2026-12-23T04:00:00+05:30", "timezone": "Asia/Kolkata" }</pre>
+
+    <div class="notice warn">Quota reset: 04:00 AM Asia/Kolkata daily. Exceeded quota returns <code>403</code> with <code>DAILY_LIMIT_EXCEEDED</code> (emoji) or <code>SEARCH_LIMIT_EXCEEDED</code> (search). Never silently empty.</div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; API v1
+  </div>
+</footer>
+</body>
+</html>

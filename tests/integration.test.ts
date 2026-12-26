@@ -1,548 +1,465 @@
 /**
  * BUBBLE Emoji Cloud - integration tests against the real Worker fetch handler
- * with mocked Cloudflare bindings (D1, R2, Durable Objects).
- *
- * These tests exercise routing, auth, plan entitlements, quota enforcement and
- * error responses end-to-end at the HTTP level.
+ * backed by a REAL in-memory SQLite database (via Node 24's built-in `node:sqlite`)
+ * implementing Cloudflare D1's prepared statement contract.
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { hashPassword, sha256Buffer } from "../src/lib/crypto";
-import { getQuotaPeriod } from "../src/lib/quota";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import appModule from "../src/index";
+import { validateApiKey } from "../src/lib/auth";
+import { generateApiKey, hashPassword } from "../src/lib/crypto";
+import type { Env } from "../src/types";
 
 /* ------------------------------------------------------------------ */
-/* Mock D1                                                            */
+/* Real SQLite -> D1 adapter                                          */
 /* ------------------------------------------------------------------ */
 
-type D1Row = Record<string, unknown>;
+class SqliteD1Database {
+  public readonly sqlite: DatabaseSync;
+  public failAllQueries = false;
 
-interface MockPrepared {
-  bind: (...params: unknown[]) => MockPrepared;
-  first: () => Promise<D1Row | null>;
-  all: () => Promise<{ results: D1Row[] }>;
-  run: () => Promise<{ success: boolean; meta?: { changes: number } }>;
-}
-
-class MockD1 {
-  private rows: D1Row[] = [];
-  private lastSql: string;
-  private lastParams: unknown[] = [];
-
-  seed(rows: D1Row[]) {
-    this.rows = rows;
+  constructor() {
+    this.sqlite = new DatabaseSync(":memory:");
   }
 
-  private _table(sql: string): string | null {
-    const m = sql.match(/into\s+([\w]+)\s*\(/i) || sql.match(/from\s+([\w]+)\s/i) || sql.match(/update\s+([\w]+)\s/i);
-    return m ? m[1] : null;
+  exec(sql: string) {
+    this.sqlite.exec(sql);
   }
 
-  private _cols(sql: string): string[] | null {
-    const m = sql.match(/\(([^)]*)\)\s*values/i);
-    if (!m) return null;
-    return m[1].split(",").map((c) => c.trim());
-  }
-
-  prepare(sql: string): MockPrepared {
-    this.lastSql = sql;
+  prepare(sql: string) {
     const self = this;
-    const stmt: MockPrepared = {
-      bind: (...params: unknown[]) => {
-        self.lastParams = params;
-        return stmt;
+    const makeStmt = (bound: unknown[]) => ({
+      bind: (...params: unknown[]) => makeStmt(params),
+      first: async <T = Record<string, unknown>>() => {
+        if (self.failAllQueries) throw new Error("D1_SIMULATED_OUTAGE");
+        const stmt = self.sqlite.prepare(sql);
+        const row = stmt.get(...(bound as never[]));
+        return (row ?? null) as T | null;
       },
-      first: async () => {
-        const r = self._query(sql, self.lastParams);
-        return r.length ? r[0] : null;
+      all: async <T = Record<string, unknown>>() => {
+        if (self.failAllQueries) throw new Error("D1_SIMULATED_OUTAGE");
+        const stmt = self.sqlite.prepare(sql);
+        const results = stmt.all(...(bound as never[])) as T[];
+        return { results, success: true, meta: {} };
       },
-      all: async () => ({ results: self._query(sql, self.lastParams) }),
       run: async () => {
-        self._applyWrite(sql, self.lastParams);
-        return { success: true, meta: { changes: 1 } };
+        if (self.failAllQueries) throw new Error("D1_SIMULATED_OUTAGE");
+        const stmt = self.sqlite.prepare(sql);
+        const info = stmt.run(...(bound as never[]));
+        return { success: true, meta: { changes: Number(info.changes ?? 0) } };
       },
-    };
-    return stmt;
+    });
+    return makeStmt([]);
   }
 
-  private _applyWrite(sql: string, params: unknown[]) {
-    const s = sql.trim();
-    const lower = s.toLowerCase();
-    if (lower.startsWith("insert into")) {
-      const table = this._table(s);
-      const cols = this._cols(s);
-      if (table && cols) {
-        const row: D1Row = {};
-        for (let i = 0; i < cols.length; i++) row[cols[i]] = params[i];
-        this.rows.push(row);
-      }
-      return;
-    }
-    if (lower.startsWith("update")) {
-      const table = this._table(s);
-      const setMatches = [...s.matchAll(/([\w]+)\s*=\s*\?/g)];
-      const idM = s.match(/where\s+([\w.]+)\s*=\s*\?/);
-      if (table && idM) {
-        const idCol = idM[1].split(".").pop();
-        const idVal = params[params.length - 1];
-        for (const row of this.rows) {
-          if (String(row[idCol]) === String(idVal)) {
-            for (let i = 0; i < setMatches.length; i++) {
-              row[setMatches[i][1]] = params[i];
-            }
-          }
-        }
-      }
-    }
-  }
-
-  private _query(sql: string, params: unknown[]): D1Row[] {
-    const s = sql.toLowerCase();
-    const isCount = s.startsWith("select count(*)");
-    const isSessionUserJoin = s.includes("sessions") && s.includes("join users");
-    let out = this.rows;
-    if (params.length && /where .* = \?/.test(s)) {
-      const col = s.match(/where\s+([\w.]+)\s*=\s*\?/);
-      if (col) {
-        out = out.filter((r) => String(r[col[1].split(".").pop()]) === String(params[0]));
-      }
-    }
-    if (isSessionUserJoin) {
-      // Augment session rows with the matching user's fields (mock JOIN).
-      const users = this.rows.filter((r) => r.id && r.email);
-      out = out.filter((r) => r.user_id)
-        .map((session) => {
-          const user = users.find((u) => String(u.id) === String(session.user_id)) || {};
-          return { ...session, ...user };
-        });
-    }
-    if (/order by/.test(s)) {
-      const dir = s.includes("desc") ? -1 : 1;
-      const key = s.match(/order by\s+([\w.]+)/);
-      if (key) out = [...out].sort((a, b) => {
-        const av = a[key[1].split(".").pop()]; const bv = b[key[1].split(".").pop()];
-        return String(av).localeCompare(String(bv)) * dir;
-      });
-    }
-    if (isCount) {
-      return [{ c: out.length }];
-    }
-    if (/limit/.test(s)) {
-      const m = s.match(/limit\s+(\d+)/);
-      const offM = s.match(/offset\s+(\d+)/);
-      let n = m ? Number(m[1]) : out.length;
-      let off = offM ? Number(offM[1]) : 0;
-      out = out.slice(off, off + n);
-    }
-    return out;
+  close() {
+    this.sqlite.close();
   }
 }
 
-/* ------------------------------------------------------------------ */
-/* Mock R2                                                            */
-/* ------------------------------------------------------------------ */
+const SHA_HEART = "724627232b3bdeda16a51f1577057d705749bccaaf2eef59968c98856fefb65c";
+const SHA_DISCORD = "fb612f26b1014a09d99faabb13c8d553f708aaaea93907858291c5c2dda2ec45";
+const SHA_WEBP = "0673f24bc12fcb49c06cd8c00f88ee3d5af7e686c1f8192713f6b32c9f022636";
+const SHA_WEBM = "0022c569570c0133303273f20a45d947cf3e77111210e6239159cc094f9679ab";
+const SHA_DRAFT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-class MockR2Object {
-  body: any;
-  httpMetadata: { contentType?: string } = {};
-  constructor(public readonly key: string, content: any = null, contentType?: string) {
-    this.body = content;
-    if (contentType) this.httpMetadata.contentType = contentType;
-  }
-  text() { return Promise.resolve(typeof this.body === "string" ? this.body : JSON.stringify(this.body)); }
-  arrayBuffer() { return Promise.resolve(new ArrayBuffer(0)); }
-  json() { return Promise.resolve(this.body); }
-  write(body: any) { this.body = body; }
+const PACK_EXPR_ID = "f95c3f0cd45343475687b5a3fa9c9d28ec98dd35b8b450f4202d46b82e017b9e";
+const PACK_DUP_ID = "4c13b4de289f14fffecd49d1a54f5740afc7238bb1898317a7898c5f4db70418";
+
+function seedCatalogue(db: SqliteD1Database) {
+  db.exec(`
+    CREATE TABLE emoji_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      slug TEXT NOT NULL UNIQUE,
+      description TEXT
+    );
+    CREATE TABLE emoji_packs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      description TEXT,
+      status TEXT DEFAULT 'published',
+      file_count INTEGER DEFAULT 0,
+      total_size INTEGER DEFAULT 0
+    );
+    CREATE TABLE emojis (
+      id TEXT PRIMARY KEY,
+      pack_id TEXT,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      category TEXT,
+      format TEXT NOT NULL,
+      storage_key TEXT NOT NULL,
+      file_size INTEGER,
+      sha256 TEXT NOT NULL UNIQUE,
+      status TEXT DEFAULT 'published'
+    );
+    CREATE TABLE emoji_pack_relations (
+      emoji_id TEXT,
+      pack_id TEXT
+    );
+  `);
+
+  db.exec(`
+    INSERT INTO emoji_categories (name, slug, description) VALUES
+      ('Expressions', 'expressions', 'Faces and reactions'),
+      ('Applications', 'applications', 'App icons'),
+      ('Community', 'community', 'Community packs');
+
+    INSERT INTO emoji_packs (id, name, slug, description, status, file_count, total_size) VALUES
+      ('${PACK_EXPR_ID}', 'Animated Asian Emoji', 'animated-asian-emoji', 'Expressive pack', 'published', 1, 9276),
+      ('${PACK_DUP_ID}', 'Birthday Collection', 'birthday-collection', 'Shared pack', 'published', 1, 9276);
+
+    INSERT INTO emojis (id, pack_id, name, slug, category, format, storage_key, file_size, sha256, status) VALUES
+      ('e-heart', '${PACK_EXPR_ID}', 'Red Heart', 'red-heart', 'expressions', 'tgs', 'BirthdayCollection/001.tgs', 9276, '${SHA_HEART}', 'published'),
+      ('e-discord', '${PACK_EXPR_ID}', 'Discord Logo', 'discord-logo', 'applications', 'tgs', 'tgs/${SHA_DISCORD}.tgs', 4000, '${SHA_DISCORD}', 'published'),
+      ('e-webp', '${PACK_EXPR_ID}', 'Cool Card 100%', 'cool-card-webp', 'community', 'webp', 'webp/${SHA_WEBP}.webp', 4184, '${SHA_WEBP}', 'published'),
+      ('e-webm', '${PACK_EXPR_ID}', 'Dance Clip_1', 'dance-clip-webm', 'community', 'webm', 'webm/${SHA_WEBM}.webm', 17244, '${SHA_WEBM}', 'published'),
+      ('e-draft', '${PACK_EXPR_ID}', 'Secret Draft', 'secret-draft', 'community', 'tgs', 'tgs/${SHA_DRAFT}.tgs', 1200, '${SHA_DRAFT}', 'pending');
+
+    INSERT INTO emoji_pack_relations (emoji_id, pack_id) VALUES
+      ('e-heart', '${PACK_EXPR_ID}'),
+      ('e-heart', '${PACK_DUP_ID}'),
+      ('e-discord', '${PACK_EXPR_ID}'),
+      ('e-webp', '${PACK_EXPR_ID}'),
+      ('e-webm', '${PACK_EXPR_ID}');
+  `);
 }
 
-class MockR2Bucket {
-  private store = new Map<string, MockR2Object>();
-  async put(key: string, value: any, opts?: any): Promise<void> {
-    const obj = new MockR2Object(key, value, opts?.httpMetadata?.contentType);
-    this.store.set(key, obj);
-  }
-  async get(key: string): Promise<MockR2Object | null> {
-    return this.store.get(key) ?? null;
-  }
-  async list(opts?: any): Promise<{ objects: MockR2Object[] }> {
-    let arr = Array.from(this.store.values());
-    if (opts?.limit) arr = arr.slice(0, opts.limit);
-    return { objects: arr };
-  }
-  async delete(key: string): Promise<void> { this.store.delete(key); }
-}
-
-/* ------------------------------------------------------------------ */
-/* Mock Durable Object                                                */
-/* ------------------------------------------------------------------ */
-
-class MockDOStub {
-  async fetch(_input: string, init?: any): Promise<Response> {
-    const url = new URL(_input);
-    const path = url.pathname;
-    const body = init?.body ? JSON.parse(init.body) : { planId: "free" };
-    if (path === "/quota/emoji" && init?.method === "POST") {
-      // emulate: allow up to limit, track nothing (mock always allows)
-      const limits: Record<string, number> = { free: 10000, pro: 250000, business: 10000000 };
-      const limit = limits[body.planId] || 10000;
-      return Response.json({ allowed: true, plan: body.planId, limit, used: 0, remaining: limit, reset_at: "2026-12-23T04:00:00+05:30", timezone: "Asia/Kolkata" });
-    }
-    if (path === "/quota/search" && init?.method === "POST") {
-      const limits: Record<string, number> = { free: 1000, pro: 50000, business: 5000000 };
-      const limit = limits[body.planId] || 1000;
-      return Response.json({ allowed: true, plan: body.planId, limit, used: 0, remaining: limit, reset_at: "2026-12-23T04:00:00+05:30", timezone: "Asia/Kolkata" });
-    }
-    if (path === "/quota/read" && init?.method === "POST") {
-      const limits: Record<string, { e: number; s: number }> = { free: { e: 10000, s: 1000 }, pro: { e: 250000, s: 50000 }, business: { e: 10000000, s: 5000000 } };
-      const l = limits[body.planId] || limits.free;
-      return Response.json({ allowed: true, plan: body.planId, limit: l.e, used: 0, remaining: l.e, reset_at: "2026-12-23T04:00:00+05:30", timezone: "Asia/Kolkata", search_used: 0, search_limit: l.s, search_remaining: l.s });
-    }
-    return new Response("not found", { status: 404 });
-  }
-}
-
-class MockQuotaNamespace {
-  idFromName(name: string) { return name; }
-  get(_id: any) { return new MockDOStub(); }
-}
-
-/* ------------------------------------------------------------------ */
-/* Env                                                                */
-/* ------------------------------------------------------------------ */
-
-function makeEnv(db: MockD1, bucket: MockR2Bucket): any {
+function makeEnv(db: SqliteD1Database, overrides: Partial<Env> = {}): Env {
   return {
-    DB: db,
-    BUCKET: bucket,
-    QUOTA: new MockQuotaNamespace(),
-    ASSETS: { fetch: async () => new Response("not found", { status: 404 }) },
+    DB: db as unknown as D1Database,
+    ASSETS: {
+      fetch: async (req: Request) =>
+        new Response(`STATIC:${new URL(req.url).pathname}`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+    } as unknown as Fetcher,
     APP_NAME: "BUBBLE Emoji Cloud",
     APP_ENV: "test",
     API_VERSION: "v1",
+    STORAGE_MODE: "github",
     QUOTA_TIMEZONE: "Asia/Kolkata",
     QUOTA_RESET_HOUR: "4",
     QUOTA_RESET_MINUTE: "0",
     SESSION_COOKIE_NAME: "bubble_session",
     SESSION_COOKIE_SAMESITE: "Lax",
-    SESSION_COOKIE_SECURE: "false",
+    SESSION_COOKIE_SECURE: "true",
     SESSION_TTL_SECONDS: "2592000",
     MAX_UPLOAD_BYTES: "52428800",
     MAX_ARCHIVE_BYTES: "104857600",
+    GITHUB_REPO: "Knox-knx/bubble-emoji-",
+    GITHUB_BRANCH: "main",
+    GITHUB_STORAGE_PREFIX: "github-storage/assets",
+    ASSET_CDN: "jsdelivr",
+    ASSET_CACHE_TTL: "86400",
+    ALLOWED_ORIGINS: "*",
+    ...overrides,
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* Worker import                                                      */
-/* ------------------------------------------------------------------ */
-
-const mod = await import("../src/index.ts");
-const handler = (mod as any).default;
-
-async function request(env: any, method: string, path: string, body?: any, headers: Record<string, string> = {}): Promise<Response> {
-  const init: RequestInit = { method, headers };
-  if (body !== undefined) {
-    if (body instanceof FormData) {
-      init.body = body;
-    } else {
-      init.body = typeof body === "string" ? body : JSON.stringify(body);
-      init.headers["Content-Type"] = "application/json";
-    }
-  }
-  const res = await (handler as any).fetch(new Request(`http://localhost${path}`, init), env, {} as any);
-  return res;
+async function req(
+  env: Env,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {}
+): Promise<Response> {
+  return appModule.fetch(
+    new Request(`https://bubble.workers.dev${path}`, { method, headers }),
+    env,
+    { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as ExecutionContext
+  );
 }
 
 /* ------------------------------------------------------------------ */
 /* Tests                                                              */
 /* ------------------------------------------------------------------ */
 
-describe("integration - plans seeded", () => {
-  it("ensures plans exist on first API call", async () => {
-    const db = new MockD1();
-    db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    await request(env, "GET", "/health");
-    const res = await request(env, "GET", "/api/v1/packs");
+describe("Worker integration (real SQLite D1 + GitHub storage)", () => {
+  let db: SqliteD1Database;
+  let env: Env;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    db = new SqliteD1Database();
+    seedCatalogue(db);
+    env = makeEnv(db);
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    db.close();
+  });
+
+  it("serves GET and HEAD health checks with no-store headers", async () => {
+    const hGet = await req(env, "GET", "/health");
+    expect(hGet.status).toBe(200);
+    expect(hGet.headers.get("Cache-Control")).toContain("no-store");
+    expect(hGet.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+    const hJson = (await hGet.json()) as any;
+    expect(hJson.status).toBe("ok");
+    expect(hJson.mode).toBe("github");
+    expect(hJson.cdn).toBe("jsdelivr");
+
+    const hHead = await req(env, "HEAD", "/health");
+    expect(hHead.status).toBe(200);
+    expect(await hHead.text()).toBe("");
+
+    const ready = await req(env, "GET", "/health/ready");
+    expect(ready.status).toBe(200);
+    const rJson = (await ready.json()) as any;
+    expect(rJson.status).toBe("ready");
+    expect(rJson.counts.emojis).toBe(5);
+  });
+
+  it("returns 503 on /health/ready when D1 is failing or empty", async () => {
+    db.failAllQueries = true;
+    const failed = await req(env, "GET", "/health/ready");
+    expect(failed.status).toBe(503);
+    expect(((await failed.json()) as any).checks.d1).toBe("fail");
+
+    db.failAllQueries = false;
+    db.exec("DELETE FROM emojis;");
+    const empty = await req(env, "GET", "/health/ready");
+    expect(empty.status).toBe(503);
+    expect(((await empty.json()) as any).checks.catalogue).toBe("empty");
+  });
+
+  it("performs real D1 + asset probe in /health/deep", async () => {
+    globalThis.fetch = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response(null, { status: 200 }));
+
+    const deep = await req(env, "GET", "/health/deep");
+    expect(deep.status).toBe(200);
+    const json = (await deep.json()) as any;
+    expect(json.status).toBe("deep_ok");
+    expect(json.checks.d1).toBe("ok");
+    expect(json.checks.assets).toBe("ok");
+    expect(json.counts).toEqual({ emojis: 5, packs: 2, categories: 3 });
+
+    const deepHead = await req(env, "HEAD", "/health/deep");
+    expect(deepHead.status).toBe(200);
+    expect(await deepHead.text()).toBe("");
+  });
+
+  it("returns Bubble Chats bootstrap payload with counts, categories, and packs", async () => {
+    const res = await req(env, "GET", "/api/v1/bubble/bootstrap");
     expect(res.status).toBe(200);
-  });
-});
-
-describe("integration - auth", () => {
-  let db: MockD1;
-  let bucket: MockR2Bucket;
-  let env: any;
-
-  beforeEach(async () => {
-    db = new MockD1();
-    db.seed([]);
-    bucket = new MockR2Bucket();
-    env = makeEnv(db, bucket);
-    await request(env, "POST", "/api/v1/auth/register", {
-      email: "dev@example.com", password: "SecurePass123", name: "Dev User",
-    });
-  });
-
-  it("registers a user and returns no password hash", async () => {
-    const res = await request(env, "POST", "/api/v1/auth/register", {
-      email: "new@example.com", password: "SecurePass123", name: "New User",
-    });
-    const json = await res.json() as any;
-    expect(res.status).toBe(201);
+    const json = (await res.json()) as any;
     expect(json.success).toBe(true);
-    expect(json.data.user.password_hash).toBeUndefined();
+    expect(json.stats.total_emojis).toBe(4);
+    expect(json.stats.formats).toEqual({ tgs: 2, webm: 1, webp: 1 });
+    expect(json.categories.length).toBe(3);
+    expect(json.packs.length).toBe(2);
+    expect(json.cdn.proxy_template).toBe("https://bubble.workers.dev/api/v1/emojis/{id}/file");
   });
 
-  it("logs in and sets a session cookie", async () => {
-    const res = await request(env, "POST", "/api/v1/auth/login", {
-      email: "dev@example.com", password: "SecurePass123",
-    });
+  it("lists packs, supports slug lookup, legacy 50-char pack IDs, and pack relations", async () => {
+    const listRes = await req(env, "GET", "/api/v1/packs");
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as any;
+    expect(listJson.packs.length).toBe(2);
+
+    // Duplicate-only pack still returns its shared emoji via emoji_pack_relations.
+    const dupRes = await req(env, "GET", `/api/v1/packs/${PACK_DUP_ID}/emojis`);
+    expect(dupRes.status).toBe(200);
+    const dupJson = (await dupRes.json()) as any;
+    expect(dupJson.total).toBe(1);
+    expect(dupJson.emojis[0].id).toBe("e-heart");
+
+    // Legacy 50-char truncated pack ID works cleanly.
+    const legacyId = PACK_EXPR_ID.slice(0, 50);
+    const detail = await req(env, "GET", `/api/v1/packs/${legacyId}`);
+    expect(detail.status).toBe(200);
+    expect(((await detail.json()) as any).emoji_count).toBe(4);
+
+    // Slug lookup works too.
+    const bySlug = await req(env, "GET", "/api/v1/packs/birthday-collection");
+    expect(bySlug.status).toBe(200);
+  });
+
+  it("paginates, filters, and enriches emojis with verified content-addressed URLs", async () => {
+    const res = await req(env, "GET", "/api/v1/emojis?page=1&page_size=2&format=tgs");
     expect(res.status).toBe(200);
-    const setCookie = res.headers.get("set-cookie") || "";
-    expect(setCookie).toContain("bubble_session=");
-  });
-
-  it("rejects wrong password", async () => {
-    const res = await request(env, "POST", "/api/v1/auth/login", {
-      email: "dev@example.com", password: "WrongPass123",
-    });
-    expect(res.status).toBe(401);
-  });
-
-  it("gets account after login via session cookie", async () => {
-    const login = await request(env, "POST", "/api/v1/auth/login", {
-      email: "dev@example.com", password: "SecurePass123",
-    });
-    const cookie = login.headers.get("set-cookie") || "";
-    const match = cookie.match(/bubble_session=([^;]+)/);
-    const res = await request(env, "GET", "/api/v1/account", undefined, { Cookie: match ? match[0] : "" });
-    expect(res.status).toBe(200);
-    const json = await res.json() as any;
+    expect(res.headers.get("X-Total-Count")).toBe("2");
+    const json = (await res.json()) as any;
     expect(json.success).toBe(true);
-    expect(json.data.user.email).toBe("dev@example.com");
-    expect(json.data.user.plan).toBe("free");
-  });
-});
+    expect(json.total).toBe(2); // excludes pending e-draft
+    expect(json.meta.total_pages).toBe(1);
+    expect(json.emojis[0].asset_url).toBe(
+      `https://cdn.jsdelivr.net/gh/Knox-knx/bubble-emoji-@main/github-storage/assets/tgs/${SHA_DISCORD}.tgs`
+    );
+    expect(json.emojis[1].asset_url).toBe(
+      `https://cdn.jsdelivr.net/gh/Knox-knx/bubble-emoji-@main/github-storage/assets/tgs/${SHA_HEART}.tgs`
+    );
 
-describe("integration - API keys", () => {
-  let db: MockD1;
-  let bucket: MockR2Bucket;
-  let env: any;
-  let cookie: string;
+    const badFmt = await req(env, "GET", "/api/v1/emojis?format=exe");
+    expect(badFmt.status).toBe(400);
 
-  beforeEach(async () => {
-    db = new MockD1();
-    db.seed([]);
-    bucket = new MockR2Bucket();
-    env = makeEnv(db, bucket);
-    await request(env, "POST", "/api/v1/auth/register", {
-      email: "keyuser@example.com", password: "SecurePass123", name: "Key User",
-    });
-    const login = await request(env, "POST", "/api/v1/auth/login", {
-      email: "keyuser@example.com", password: "SecurePass123",
-    });
-    const sc = login.headers.get("set-cookie") || "";
-    cookie = sc.match(/bubble_session=[^;]+/)?.[0] || "";
-  });
+    // Category filter updates total count accurately.
+    const catRes = await req(env, "GET", "/api/v1/emojis?category=applications");
+    expect(catRes.status).toBe(200);
+    expect(((await catRes.json()) as any).total).toBe(1);
 
-  it("creates an API key and returns the secret once", async () => {
-    const res = await request(env, "POST", "/api/v1/keys", { name: "Test Key" }, { Cookie: cookie });
-    expect(res.status).toBe(201);
-    const json = await res.json() as any;
-    expect(json.success).toBe(true);
-    expect(json.data.secret).toMatch(/^bbl_live_/);
-    expect(json.data.key.key_prefix).toMatch(/^bbl_live_[A-Za-z0-9_-]{8}$/);
-  });
-
-  it("lists API keys without secrets", async () => {
-    await request(env, "POST", "/api/v1/keys", { name: "Key A" }, { Cookie: cookie });
-    const res = await request(env, "GET", "/api/v1/keys", undefined, { Cookie: cookie });
-    const json = await res.json() as any;
-    expect(res.status).toBe(200);
-    for (const k of json.data.keys) {
-      expect(k.secret).toBeUndefined();
-      expect(k.key_hash).toBeUndefined();
+    // Static sub-routes do not collide with /:id.
+    for (const path of ["/api/v1/emojis/featured", "/api/v1/emojis/recent", "/api/v1/emojis/popular", "/api/v1/emojis/random"]) {
+      const sub = await req(env, "GET", path);
+      expect(sub.status).toBe(200);
     }
   });
 
-  it("validates an API key via bearer token", async () => {
-    const create = await request(env, "POST", "/api/v1/keys", { name: "Bearer Key" }, { Cookie: cookie });
-    const { secret } = (await create.json()) as any;
-    // Seed the API key into the mock DB as validateApiKey queries it directly.
-    // Recreate by fetching the inserted row from mock db is complex; instead reuse secret.
-    // validateApiKey queries DB for key_prefix + key_hash; our mock returns seeded rows only.
-    // Insert manually:
-    const { generateApiKey } = await import("../src/lib/crypto");
-    const { prefix, hash } = await generateApiKey();
-    db.seed([
-      { id: "k1", user_id: "u1", application_id: null, name: "K", key_prefix: prefix, key_hash: hash, per_key_limit: null, last_used_at: null, revoked: 0, created_at: "t" },
-      { id: "u1", email: "x@example.com", password_hash: await hashPassword("p"), name: null, plan: "free", status: "active", email_verified: 0, created_at: "t", updated_at: "t" },
-    ]);
-    const res = await request(env, "GET", "/api/v1/emojis", undefined, { Authorization: `Bearer ${prefix}` });
-    // prefix-only key won't verify (hash mismatch) -> 401 expected since we stored hash of a different key
-    expect(res.status).toBe(401);
-  });
-});
+  it("fetches single emoji by id, slug, and sha256 and supports /asset JSON & redirect", async () => {
+    const byId = await req(env, "GET", "/api/v1/emojis/e-heart");
+    expect(byId.status).toBe(200);
+    expect(((await byId.json()) as any).emoji.name).toBe("Red Heart");
 
-describe("integration - catalogue & search", () => {
-  it("returns published emojis with pagination", async () => {
-    const db = new MockD1();
-    const now = new Date().toISOString();
-    const emojis = [
-      { id: "e1", pack_id: null, name: "Smile", slug: "smile", category: "expressions", format: "png", storage_key: "p1/e1.png", file_size: 100, width: 512, height: 512, animated: 0, duration_ms: null, sha256: "aaaa", status: "published", tags: JSON.stringify(["happy"]), metadata: null, created_at: now, updated_at: now },
-      { id: "e2", pack_id: null, name: "Wave", slug: "wave", category: "reactions", format: "tgs", storage_key: "p1/e2.tgs", file_size: 2000, width: 512, height: 512, animated: 1, duration_ms: 3000, sha256: "bbbb", status: "published", tags: JSON.stringify(["hi"]), metadata: null, created_at: now, updated_at: now },
-      { id: "e3", pack_id: null, name: "Hidden", slug: "hidden", category: "expressions", format: "png", storage_key: "p1/e3.png", file_size: 100, width: 512, height: 512, animated: 0, duration_ms: null, sha256: "cccc", status: "archived", tags: "[]", metadata: null, created_at: now, updated_at: now },
+    const bySlug = await req(env, "GET", "/api/v1/emojis/discord-logo");
+    expect(bySlug.status).toBe(200);
+
+    const bySha = await req(env, "GET", `/api/v1/emojis/${SHA_WEBP}`);
+    expect(bySha.status).toBe(200);
+
+    const asset = await req(env, "GET", "/api/v1/emojis/e-heart/asset");
+    expect(asset.status).toBe(200);
+    const aJson = (await asset.json()) as any;
+    expect(aJson.content_type).toBe("application/x-tgsticker");
+    expect(aJson.raw_url).toContain(`/tgs/${SHA_HEART}.tgs`);
+
+    const redirect = await req(env, "GET", "/api/v1/emojis/e-heart/asset?redirect=1");
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("Location")).toContain("cdn.jsdelivr.net");
+
+    const missing = await req(env, "GET", "/api/v1/emojis/does-not-exist");
+    expect(missing.status).toBe(404);
+  });
+
+  it("streams /file with failover, ETag 304, HEAD support, and 502 when both upstreams fail", async () => {
+    const payload = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
+    globalThis.fetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("cdn miss", { status: 404 }))
+      .mockResolvedValueOnce(new Response(payload, { status: 200 }));
+
+    const fileRes = await req(env, "GET", "/api/v1/emojis/e-heart/file");
+    expect(fileRes.status).toBe(200);
+    expect(fileRes.headers.get("Content-Type")).toBe("application/x-tgsticker");
+    expect(fileRes.headers.get("Content-Encoding")).toBeNull();
+    expect(fileRes.headers.get("X-Asset-Source")).toBe("raw");
+    expect(fileRes.headers.get("ETag")).toBe(`"${SHA_HEART}"`);
+    expect(fileRes.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(new Uint8Array(await fileRes.arrayBuffer())).toEqual(payload);
+
+    // Conditional 304 avoids upstream fetch.
+    const notMod = await req(env, "GET", "/api/v1/emojis/e-heart/file", {
+      "If-None-Match": `"${SHA_HEART}"`,
+    });
+    expect(notMod.status).toBe(304);
+
+    // HEAD request returns empty body with headers.
+    globalThis.fetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const headRes = await req(env, "HEAD", "/api/v1/emojis/e-heart/file");
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe("");
+
+    // Both upstreams failing returns 502.
+    globalThis.fetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("err", { status: 503 }))
+      .mockResolvedValueOnce(new Response("err", { status: 404 }));
+    const downRes = await req(env, "GET", "/api/v1/emojis/e-heart/file");
+    expect(downRes.status).toBe(502);
+  });
+
+  it("handles multi-word search, LIKE wildcard escaping, and resists SQL injection", async () => {
+    const multi = await req(env, "GET", "/api/v1/search?q=heart%20red");
+    expect(multi.status).toBe(200);
+    const mJson = (await multi.json()) as any;
+    expect(mJson.total).toBe(1);
+    expect(mJson.results[0].id).toBe("e-heart");
+
+    // Literal '%' and '_' must not match arbitrary rows.
+    const pct = await req(env, "GET", "/api/v1/search?q=100%25");
+    expect(((await pct.json()) as any).total).toBe(1);
+    expect(((await (await req(env, "GET", "/api/v1/search?q=Clip_1")).json()) as any).total).toBe(1);
+
+    // SQL injection payload is treated strictly as literal search text.
+    const sqli = await req(
+      env,
+      "GET",
+      `/api/v1/search?q=${encodeURIComponent("' OR '1'='1' --")}`
+    );
+    expect(sqli.status).toBe(200);
+    expect(((await sqli.json()) as any).total).toBe(0);
+
+    // Empty search returns 0 cleanly.
+    const empty = await req(env, "GET", "/api/v1/search");
+    expect(empty.status).toBe(200);
+    expect(((await empty.json()) as any).results).toEqual([]);
+  });
+
+  it("gates all disabled future-API endpoints with 503 FEATURE_UNAVAILABLE", async () => {
+    const disabled: Array<[string, string]> = [
+      ["POST", "/api/v1/auth/register"],
+      ["POST", "/api/v1/auth/login"],
+      ["POST", "/api/v1/auth/logout"],
+      ["GET", "/api/v1/account"],
+      ["GET", "/api/v1/keys"],
+      ["POST", "/api/v1/keys"],
+      ["DELETE", "/api/v1/keys/k1"],
+      ["POST", "/api/v1/admin/users"],
+      ["POST", "/api/v1/admin/health"],
+      ["POST", "/api/v1/import/upload"],
+      ["POST", "/api/v1/import/manifest"],
+      ["GET", "/api/v1/usage/history"],
+      ["GET", "/api/v1/emojis/e-heart/download"],
     ];
-    db.seed(emojis);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
 
-    const res = await request(env, "GET", "/api/v1/emojis");
-    expect(res.status).toBe(200);
-    const json = await res.json() as any;
-    expect(json.success).toBe(true);
-    expect(json.data.emojis.length).toBe(2); // only published
-    expect(json.data.meta.total).toBe(2);
-    expect(json.data.emojis[0].animated).toBe(false);
-    expect(json.data.emojis[1].animated).toBe(true);
+    for (const [method, path] of disabled) {
+      const res = await req(env, method, path);
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(((await res.json()) as any).error).toBe("FEATURE_UNAVAILABLE");
+    }
+
+    const usage = await req(env, "GET", "/api/v1/usage");
+    expect(usage.status).toBe(200);
   });
 
-  it("search requires auth and counts search usage", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const res = await request(env, "GET", "/api/v1/search?q=happy");
-    expect(res.status).toBe(401); // no auth
+  it("returns JSON 404 for unknown /api/* routes and serves static ASSETS for web UI routes", async () => {
+    const api404 = await req(env, "GET", "/api/v1/nonexistent");
+    expect(api404.status).toBe(404);
+    expect(((await api404.json()) as any).error).toBe("NOT_FOUND");
+
+    const page = await req(env, "GET", "/explore.html");
+    expect(page.status).toBe(200);
+    expect(await page.text()).toBe("STATIC:/explore.html");
   });
 
-  it("emoji asset requires auth", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const res = await request(env, "GET", "/api/v1/emojis/e1/asset");
-    expect(res.status).toBe(401);
-  });
-});
+  it("validates API keys correctly in future-API auth module (prefix regression test)", async () => {
+    const authDb = new SqliteD1Database();
+    authDb.exec(`
+      CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT, password_hash TEXT, name TEXT, plan TEXT, status TEXT, email_verified INTEGER, created_at TEXT, updated_at TEXT);
+      CREATE TABLE api_keys (id TEXT PRIMARY KEY, user_id TEXT, application_id TEXT, name TEXT, key_prefix TEXT, key_hash TEXT, per_key_limit INTEGER, last_used_at TEXT, revoked INTEGER, created_at TEXT, updated_at TEXT);
+    `);
+    const generated = await generateApiKey();
+    const pwHash = await hashPassword("secret-pass");
+    authDb.prepare(
+      `INSERT INTO users VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind("u1", "a@b.com", pwHash, "Dev", "business", "active", 1, "t", "t").run();
+    authDb.prepare(
+      `INSERT INTO api_keys VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind("k1", "u1", null, "Key", generated.prefix, generated.hash, 0, null, 0, "t", "t").run();
 
-describe("integration - quota reset logic", () => {
-  it("computes the correct 04:00 IST period id", () => {
-    const kolkata = (h: number, m = 0) => new Date(Date.UTC(2026, 11, 23, h - 5, m - 30));
-    expect(getQuotaPeriod(kolkata(3, 59)).periodId).toBe("2026-12-22");
-    expect(getQuotaPeriod(kolkata(4, 0)).periodId).toBe("2026-12-23");
-    expect(getQuotaPeriod(kolkata(4, 1)).periodId).toBe("2026-12-23");
-  });
-});
+    const authEnv = makeEnv(authDb);
+    const ok = await validateApiKey(authEnv, generated.secret);
+    expect(ok.error).toBeUndefined();
+    expect(ok.key.per_key_limit).toBe(0); // 0 must NOT be coerced to null
 
-describe("integration - import pipeline", () => {
-  function pngBuffer(): ArrayBuffer {
-    // Minimal valid PNG (8-byte signature + IHDR chunk).
-    const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const ihdr = new Uint8Array([0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
-    const buf = new Uint8Array(sig.length + ihdr.length);
-    buf.set(sig); buf.set(ihdr, sig.length);
-    return buf.buffer;
-  }
-
-  async function registerAndLogin(env: any) {
-    await request(env, "POST", "/api/v1/auth/register", { email: "importer@example.com", password: "SecurePass123", name: "Importer" });
-    const log = await request(env, "POST", "/api/v1/auth/login", { email: "importer@example.com", password: "SecurePass123" });
-    const sc = log.headers.get("set-cookie") || "";
-    return sc.match(/bubble_session=[^;]+/)?.[0] || "";
-  }
-
-  it("imports a valid PNG file, stages to R2, and creates a job", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const cookie = await registerAndLogin(env);
-
-    const fd = new FormData();
-    fd.append("file", new File([pngBuffer()], "smile.png", { type: "image/png" }));
-    fd.append("pack_name", "My Pack");
-    const res = await request(env, "POST", "/api/v1/import/upload", fd, { Cookie: cookie });
-    expect(res.status).toBe(201);
-    const json = await res.json() as any;
-    expect(json.success).toBe(true);
-    expect(json.data.job.id).toBeDefined();
-    expect(json.data.summary.imported).toBe(1);
-    expect(json.data.summary.failed).toBe(0);
-    expect(json.data.summary.duplicates).toBe(0);
-    // R2 object staged.
-    const staged = await bucket.list();
-    expect(staged.objects.length).toBe(1);
-  });
-
-  it("rejects unsupported files and path traversal", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const cookie = await registerAndLogin(env);
-
-    const fd = new FormData();
-    fd.append("file", new File([new TextEncoder().encode("not an image")], "../evil.txt", { type: "text/plain" }));
-    const res = await request(env, "POST", "/api/v1/import/upload", fd, { Cookie: cookie });
-    expect(res.status).toBe(201); // job created, but file marked failed
-    const json = await res.json() as any;
-    expect(json.data.summary.failed).toBe(1);
-  });
-
-  it("detects duplicate SHA-256 on re-upload", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const cookie = await registerAndLogin(env);
-
-    const png = pngBuffer();
-    const sha = await sha256Buffer(png);
-    // Directly insert existing emoji into mock DB (non-wiping, preserves user session).
-    // The mock's prepare().run() for INSERT pushes a row into this.rows.
-    // The duplicate check in processImportUpload does SELECT sha256 FROM emojis (no WHERE),
-    // and the mock returns all rows, so we just need a row with a sha256 property.
-    const now = new Date().toISOString();
-    env.DB.prepare(
-      `INSERT INTO emojis (id, sha256, status, created_at, updated_at) VALUES (?, ?, 'published', ?, ?)`
-    ).bind("existing-emoji", sha, now, now).run();
-
-    const fd = new FormData();
-    fd.append("file", new File([png], "duplicate.png", { type: "image/png" }));
-    const res = await request(env, "POST", "/api/v1/import/upload", fd, { Cookie: cookie });
-    const json = await res.json() as any;
-    expect(res.status).toBe(201);
-    expect(json.data.summary.duplicates).toBe(1);
-    expect(json.data.summary.imported).toBe(0);
-    expect(json.data.summary.failed).toBe(0);
-  });
-
-  it("lists import jobs", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const cookie = await registerAndLogin(env);
-
-    const fd = new FormData();
-    fd.append("file", new File([pngBuffer()], "a.png", { type: "image/png" }));
-    await request(env, "POST", "/api/v1/import/upload", fd, { Cookie: cookie });
-
-    const res = await request(env, "GET", "/api/v1/import/jobs", undefined, { Cookie: cookie });
-    const json = await res.json() as any;
-    expect(res.status).toBe(200);
-    expect(json.data.jobs.length).toBeGreaterThan(0);
-  });
-
-  it("publishes and unpublishes a pack", async () => {
-    const db = new MockD1(); db.seed([]);
-    const bucket = new MockR2Bucket();
-    const env = makeEnv(db, bucket);
-    const cookie = await registerAndLogin(env);
-
-    const fd = new FormData();
-    fd.append("file", new File([pngBuffer()], "p.png", { type: "image/png" }));
-    const up = await request(env, "POST", "/api/v1/import/upload", fd, { Cookie: cookie });
-    const { job } = (await up.json()).data as any;
-
-    const pub = await request(env, "POST", `/api/v1/import/jobs/${job.pack_id}/publish`, { category_id: "reactions" }, { Cookie: cookie });
-    expect(pub.status).toBe(200);
-
-    const unpub = await request(env, "POST", `/api/v1/import/jobs/${job.pack_id}/unpublish`, {}, { Cookie: cookie });
-    expect(unpub.status).toBe(200);
+    const bad = await validateApiKey(authEnv, "bbl_live_wrongsecret");
+    expect(bad.error).toBe("INVALID_API_KEY");
+    authDb.close();
   });
 });
