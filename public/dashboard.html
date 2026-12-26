@@ -179,20 +179,21 @@ async function loadKeys() {
     el.innerHTML = `
       <div>
         <div style="font-weight:700">${window.Bubble.escapeHtml(k.name)}</div>
-        <div style="font-size:0.78rem;color:var(--text-muted);font-family:ui-monospace,monospace">${k.key_prefix}…</div>
+        <div style="font-size:0.78rem;color:var(--text-muted);font-family:ui-monospace,monospace">${window.Bubble.escapeHtml(k.key_prefix)}…</div>
         <div style="font-size:0.78rem;color:var(--text-muted);margin-top:0.25rem">Created ${window.Bubble.relativeTime(k.created_at)} ${k.last_used_at ? `• last used ${window.Bubble.relativeTime(k.last_used_at)}` : ""}</div>
       </div>
       <div style="display:flex;gap:0.5rem">
-        <button class="btn btn-danger btn-sm" onclick="revokeKey('${k.id}')">Revoke</button>
+        <button class="btn btn-danger btn-sm" data-revoke="${window.Bubble.escapeHtml(k.id)}">Revoke</button>
       </div>
     `;
+    el.querySelector("[data-revoke]").onclick = () => revokeKey(k.id);
     list.appendChild(el);
   });
 }
 
 async function revokeKey(id) {
   if (!confirm("Revoke this API key?")) return;
-  const res = await window.Bubble.api(`/api/v1/keys/${id}`, { method: "DELETE" });
+  const res = await window.Bubble.api(`/api/v1/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (res.ok) { window.Bubble.toast("Key revoked"); loadKeys(); }
   else window.Bubble.toast("Revoke failed: " + (res.data.error || "unknown"), "error");
 }
@@ -211,15 +212,14 @@ document.getElementById("createKeyForm").onsubmit = async (e) => {
   const cap = fd.get("per_key_limit");
   if (cap) body.per_key_limit = Number(cap);
   const res = await window.Bubble.api("/api/v1/keys", { method: "POST", body });
-  if (!res.ok) { alert(res.data.error || "Create failed"); return; }
-  modal.classList.remove("open");
+  if (!res.ok) { alert(res.data.message || res.data.error || "Create failed"); return; }
   const secret = res.data.secret;
   const box = document.getElementById("secretValue");
   const created = document.getElementById("createdSecret");
   box.textContent = secret;
   created.style.display = "block";
   document.getElementById("createKeyForm").reset();
-  setTimeout(() => { created.style.display = "none"; loadKeys(); }, 8000);
+  loadKeys();
 };
 
 init();

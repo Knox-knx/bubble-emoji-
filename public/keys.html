@@ -51,13 +51,13 @@ async function init() {
   list.innerHTML = `<table><thead><tr><th>Name</th><th>Prefix</th><th>Per-key cap</th><th>Last used</th><th>Created</th><th>Actions</th></tr></thead><tbody>${keys.map(k => `
     <tr>
       <td>${window.Bubble.escapeHtml(k.name)}</td>
-      <td style="font-family:ui-monospace,monospace;font-size:0.85rem">${k.key_prefix}…</td>
-      <td>${k.per_key_limit !== null ? k.per_key_limit : "shared pool"}</td>
+      <td style="font-family:ui-monospace,monospace;font-size:0.85rem">${window.Bubble.escapeHtml(k.key_prefix)}…</td>
+      <td>${k.per_key_limit != null ? window.Bubble.escapeHtml(k.per_key_limit) : "unlimited / shared pool"}</td>
       <td>${k.last_used_at ? window.Bubble.relativeTime(k.last_used_at) : "—"}</td>
       <td>${window.Bubble.relativeTime(k.created_at)}</td>
       <td>
-        <button class="btn btn-danger btn-sm" onclick="rotateKey('${k.id}')">Rotate</button>
-        <button class="btn btn-danger btn-sm" onclick="revokeKey('${k.id}')">Revoke</button>
+        <button class="btn btn-danger btn-sm" onclick="rotateKey('${window.Bubble.escapeHtml(k.id)}')">Rotate</button>
+        <button class="btn btn-danger btn-sm" onclick="revokeKey('${window.Bubble.escapeHtml(k.id)}')">Revoke</button>
       </td>
     </tr>
   `).join("")}</tbody></table>`;

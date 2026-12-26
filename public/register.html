@@ -51,7 +51,7 @@ document.getElementById("registerForm").addEventListener("submit", async (e) => 
     body: { email: fd.get("email"), password: fd.get("password"), name: fd.get("name") || undefined }
   });
   const msg = document.getElementById("msg");
-  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${res.data.error || "Registration failed"}</div>`; return; }
+  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${window.Bubble.escapeHtml(res.data.message || res.data.error || "Registration failed")}</div>`; return; }
   msg.innerHTML = `<div class="alert alert-success">Account created — redirecting…</div>`;
   setTimeout(() => { location.href = "/dashboard.html"; }, 600);
 });

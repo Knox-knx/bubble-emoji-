@@ -2,7 +2,7 @@
  * BUBBLE Emoji Cloud - shared TypeScript types
  */
 
-export type PlanId = "free" | "pro" | "business";
+export type PlanId = "free" | "pro" | "business" | "unlimited";
 
 export type UserStatus = "active" | "suspended";
 

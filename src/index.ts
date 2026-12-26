@@ -11,6 +11,7 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
 import { secureHeaders } from "hono/secure-headers";
@@ -21,8 +22,24 @@ import type {
   Env,
   PackRecord,
   PaginationMeta,
+  Plan,
+  User,
+  ApiKey,
 } from "./types";
 import { normalizePagination, paginationMeta } from "./lib/db";
+import {
+  createApiKey,
+  destroySession,
+  getUserFromSession,
+  listApiKeys,
+  loginUser,
+  registerUser,
+  revokeApiKey,
+  rotateApiKey,
+  updateApiKey,
+  validateApiKey,
+} from "./lib/auth";
+import { getQuotaPeriod } from "./lib/quota";
 import {
   buildAssetUrls,
   canonicalCacheUrl,
@@ -1381,25 +1398,480 @@ app.on(["GET", "HEAD"], "/api/v1/search", (c) =>
   })
 );
 
-// --- Usage API (simplified in GitHub + D1 hybrid mode) ---
+// --- Auth, Account, API Keys & Usage (D1-backed) ---
 
-app.get("/api/v1/usage", (c) =>
-  c.json({
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function sessionCookieName(env: Env): string {
+  return env.SESSION_COOKIE_NAME || "bubble_session";
+}
+
+function setSessionCookie(c: AppContext, token: string): void {
+  const isHttps = (() => {
+    try {
+      return new URL(c.req.url).protocol === "https:";
+    } catch {
+      return false;
+    }
+  })();
+  const maxAge = Math.max(60, Number(c.env.SESSION_TTL_SECONDS) || 30 * 24 * 60 * 60);
+  setCookie(c, sessionCookieName(c.env), token, {
+    path: "/",
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: isHttps && c.env.SESSION_COOKIE_SECURE !== "false",
+    maxAge,
+  });
+}
+
+function clearSessionCookie(c: AppContext): void {
+  deleteCookie(c, sessionCookieName(c.env), { path: "/" });
+}
+
+interface AuthContext {
+  user: User;
+  apiKey: ApiKey | null;
+  authType: "bearer" | "session";
+}
+
+async function resolveAuth(c: AppContext): Promise<AuthContext | null> {
+  const authHeader = c.req.header("authorization") || "";
+  if (authHeader.toLowerCase().startsWith("bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (!token) return null;
+    const res = await validateApiKey(c.env, token);
+    if (res.error || !res.user) return null;
+    return { user: res.user, apiKey: res.key, authType: "bearer" };
+  }
+
+  const cookieToken = getCookie(c, sessionCookieName(c.env));
+  if (cookieToken) {
+    const user = await getUserFromSession(c.env, cookieToken);
+    if (user && user.status !== "suspended") {
+      return { user, apiKey: null, authType: "session" };
+    }
+  }
+  return null;
+}
+
+async function loadPlanRecord(db: D1Database, planId: string): Promise<Plan | null> {
+  try {
+    const row = await db
+      .prepare("SELECT * FROM plans WHERE id = ? LIMIT 1")
+      .bind(planId)
+      .first<Record<string, unknown>>();
+    if (!row) return null;
+    return {
+      id: String(row.id) as Plan["id"],
+      name: String(row.name),
+      slug: String(row.slug),
+      daily_emoji_limit: Number(row.daily_emoji_limit),
+      daily_search_limit: Number(row.daily_search_limit),
+      max_api_keys: Number(row.max_api_keys),
+      download_allowed: Boolean(row.download_allowed),
+      save_allowed: Boolean(row.save_allowed),
+      catalog_access: row.catalog_access as Plan["catalog_access"],
+      support_level: row.support_level as Plan["support_level"],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function buildQuotaSnapshot(env: Env, user: User) {
+  const plan = (await loadPlanRecord(env.DB, user.plan)) ?? {
+    id: user.plan,
+    name: user.plan === "unlimited" ? "Unlimited" : "Free",
+    slug: user.plan,
+    daily_emoji_limit: user.plan === "unlimited" ? -1 : 10000,
+    daily_search_limit: user.plan === "unlimited" ? -1 : 1000,
+    max_api_keys: user.plan === "unlimited" ? 100 : 2,
+    download_allowed: user.plan === "unlimited",
+    save_allowed: user.plan === "unlimited",
+    catalog_access: (user.plan === "unlimited" ? "all" : "limited") as Plan["catalog_access"],
+    support_level: (user.plan === "unlimited" ? "enterprise" : "basic") as Plan["support_level"],
+  };
+
+  const isUnlimited = plan.id === "unlimited" || plan.daily_emoji_limit < 0;
+  const period = getQuotaPeriod(new Date());
+  let emojiUsed = 0;
+  let searchUsed = 0;
+
+  if (await hasTable(env.DB, "usage_periods")) {
+    const usage = await env.DB.prepare(
+      "SELECT emoji_used, search_used FROM usage_periods WHERE user_id = ? AND period_id = ? LIMIT 1"
+    )
+      .bind(user.id, period.periodId)
+      .first<{ emoji_used: number; search_used: number }>();
+    if (usage) {
+      emojiUsed = Number(usage.emoji_used ?? 0);
+      searchUsed = Number(usage.search_used ?? 0);
+    }
+  }
+
+  return {
+    plan,
+    unlimited: isUnlimited,
+    quota: {
+      plan: plan.id,
+      unlimited: isUnlimited,
+      period_id: period.periodId,
+      emoji_limit: isUnlimited ? "Unlimited" : plan.daily_emoji_limit,
+      emoji_used: emojiUsed,
+      emoji_remaining: isUnlimited ? "Unlimited" : Math.max(0, plan.daily_emoji_limit - emojiUsed),
+      search_limit: isUnlimited ? "Unlimited" : plan.daily_search_limit,
+      search_used: searchUsed,
+      search_remaining: isUnlimited
+        ? "Unlimited"
+        : Math.max(0, plan.daily_search_limit - searchUsed),
+      reset_at: period.resetAt.toISOString(),
+      timezone: env.QUOTA_TIMEZONE || "Asia/Kolkata",
+    },
+  };
+}
+
+app.post("/api/v1/auth/register", async (c) => {
+  let body: { email?: unknown; password?: unknown; name?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ success: false, error: "INVALID_JSON", message: "Invalid JSON body" }, 400);
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : undefined;
+
+  if (!EMAIL_RE.test(email)) {
+    return c.json(
+      { success: false, error: "INVALID_EMAIL", message: "Please enter a valid email address" },
+      400
+    );
+  }
+  if (password.length < 8 || password.length > 200) {
+    return c.json(
+      {
+        success: false,
+        error: "PASSWORD_TOO_SHORT",
+        message: "Password must be between 8 and 200 characters",
+      },
+      400
+    );
+  }
+
+  const reg = await registerUser(c.env, email, password, name || undefined);
+  if (reg.error) {
+    const status = reg.error === "EMAIL_ALREADY_REGISTERED" ? 409 : 400;
+    return c.json(
+      {
+        success: false,
+        error: reg.error,
+        message:
+          reg.error === "EMAIL_ALREADY_REGISTERED"
+            ? "An account with this email already exists"
+            : reg.error,
+      },
+      status
+    );
+  }
+
+  const ip = c.req.header("cf-connecting-ip") || undefined;
+  const ua = c.req.header("user-agent") || undefined;
+  const login = await loginUser(c.env, email, password, ip, ua);
+  if (!login.error && login.token) {
+    setSessionCookie(c, login.token);
+  }
+
+  return c.json(
+    {
+      success: true,
+      user: reg.user,
+      data: { user: reg.user },
+    },
+    201
+  );
+});
+
+app.post("/api/v1/auth/login", async (c) => {
+  let body: { email?: unknown; password?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ success: false, error: "INVALID_JSON", message: "Invalid JSON body" }, 400);
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!email || !password) {
+    return c.json(
+      { success: false, error: "INVALID_CREDENTIALS", message: "Email and password are required" },
+      401
+    );
+  }
+
+  const ip = c.req.header("cf-connecting-ip") || undefined;
+  const ua = c.req.header("user-agent") || undefined;
+  const login = await loginUser(c.env, email, password, ip, ua);
+  if (login.error) {
+    const status = login.error === "ACCOUNT_SUSPENDED" ? 403 : 401;
+    return c.json(
+      {
+        success: false,
+        error: login.error,
+        message:
+          login.error === "ACCOUNT_SUSPENDED"
+            ? "This account has been suspended"
+            : "Invalid email or password",
+      },
+      status
+    );
+  }
+
+  setSessionCookie(c, login.token);
+  return c.json({
     success: true,
-    mode: "github",
-    quota_enabled: false,
-    usage: { emoji_used: 0, search_used: 0 },
-  })
-);
-app.all("/api/v1/usage/*", (c) => featureUnavailable(c));
+    user: login.user,
+    data: { user: login.user },
+  });
+});
 
-// --- Disabled Future-API Endpoints (503 FEATURE_UNAVAILABLE) ---
+app.post("/api/v1/auth/logout", async (c) => {
+  const token = getCookie(c, sessionCookieName(c.env));
+  if (token) {
+    await destroySession(c.env, token).catch(() => {});
+  }
+  clearSessionCookie(c);
+  return c.json({ success: true });
+});
 
-app.all("/api/v1/auth/*", (c) => featureUnavailable(c));
-app.all("/api/v1/account", (c) => featureUnavailable(c));
-app.all("/api/v1/account/*", (c) => featureUnavailable(c));
-app.all("/api/v1/keys", (c) => featureUnavailable(c));
-app.all("/api/v1/keys/*", (c) => featureUnavailable(c));
+app.get("/api/v1/account", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json(
+      { success: false, error: "AUTHENTICATION_REQUIRED", message: "Please sign in or provide a valid Bearer API key" },
+      401
+    );
+  }
+  const snap = await buildQuotaSnapshot(c.env, auth.user);
+  return c.json(
+    {
+      success: true,
+      user: auth.user,
+      plan: snap.plan,
+      unlimited: snap.unlimited,
+      quota: snap.quota,
+      auth_type: auth.authType,
+      data: { user: auth.user, plan: snap.plan, unlimited: snap.unlimited, quota: snap.quota },
+    },
+    200,
+    NO_STORE_HEADERS
+  );
+});
+
+app.get("/api/v1/keys", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json(
+      { success: false, error: "AUTHENTICATION_REQUIRED", message: "Authentication required" },
+      401
+    );
+  }
+  const keys = await listApiKeys(c.env, auth.user.id);
+  const plan = await loadPlanRecord(c.env.DB, auth.user.plan);
+  return c.json(
+    {
+      success: true,
+      keys,
+      max_api_keys: plan?.max_api_keys ?? (auth.user.plan === "unlimited" ? 100 : 2),
+      data: { keys },
+    },
+    200,
+    NO_STORE_HEADERS
+  );
+});
+
+app.post("/api/v1/keys", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json(
+      { success: false, error: "AUTHENTICATION_REQUIRED", message: "Authentication required" },
+      401
+    );
+  }
+  let body: { name?: unknown; application_id?: unknown; per_key_limit?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ success: false, error: "INVALID_JSON", message: "Invalid JSON body" }, 400);
+  }
+
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "";
+  if (!name) {
+    return c.json({ success: false, error: "NAME_REQUIRED", message: "Key name is required" }, 400);
+  }
+  const appId = typeof body.application_id === "string" ? body.application_id.trim() || null : null;
+  let perKeyLimit: number | null = null;
+  if (body.per_key_limit !== undefined && body.per_key_limit !== null && body.per_key_limit !== "") {
+    const num = Math.floor(Number(body.per_key_limit));
+    if (!Number.isFinite(num) || num < 1) {
+      return c.json(
+        { success: false, error: "INVALID_LIMIT", message: "per_key_limit must be a positive integer" },
+        400
+      );
+    }
+    perKeyLimit = num;
+  }
+
+  const created = await createApiKey(c.env, auth.user.id, name, appId, perKeyLimit);
+  if (created.error) {
+    return c.json(
+      {
+        success: false,
+        error: created.error,
+        message:
+          created.error === "MAX_API_KEYS_REACHED"
+            ? "Maximum number of API keys reached for your plan"
+            : created.error,
+      },
+      created.error === "MAX_API_KEYS_REACHED" ? 403 : 400
+    );
+  }
+
+  return c.json(
+    {
+      success: true,
+      key: created.key,
+      secret: created.secret,
+      data: { key: created.key, secret: created.secret },
+    },
+    201,
+    NO_STORE_HEADERS
+  );
+});
+
+app.get("/api/v1/keys/:id", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  const keys = await listApiKeys(c.env, auth.user.id);
+  const found = keys.find((k) => k.id === c.req.param("id"));
+  if (!found) return c.json({ success: false, error: "API_KEY_NOT_FOUND" }, 404);
+  return c.json({ success: true, key: found }, 200, NO_STORE_HEADERS);
+});
+
+app.patch("/api/v1/keys/:id", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  let body: { name?: unknown; per_key_limit?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ success: false, error: "INVALID_JSON" }, 400);
+  }
+  const updates: { name?: string; per_key_limit?: number | null } = {};
+  if (typeof body.name === "string" && body.name.trim()) updates.name = body.name.trim().slice(0, 80);
+  if (body.per_key_limit !== undefined) {
+    updates.per_key_limit =
+      body.per_key_limit === null || body.per_key_limit === ""
+        ? null
+        : Math.max(1, Math.floor(Number(body.per_key_limit)));
+  }
+  const updated = await updateApiKey(c.env, auth.user.id, c.req.param("id"), updates);
+  if (updated.error) return c.json({ success: false, error: updated.error }, 404);
+  return c.json({ success: true, key: updated.key }, 200, NO_STORE_HEADERS);
+});
+
+app.delete("/api/v1/keys/:id", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  const res = await revokeApiKey(c.env, auth.user.id, c.req.param("id"));
+  if (!res.ok) return c.json({ success: false, error: res.error }, 404);
+  return c.json({ success: true }, 200, NO_STORE_HEADERS);
+});
+
+app.post("/api/v1/keys/:id/rotate", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  const rotated = await rotateApiKey(c.env, auth.user.id, c.req.param("id"));
+  if (rotated.error) return c.json({ success: false, error: rotated.error }, 404);
+  return c.json(
+    {
+      success: true,
+      key: rotated.key,
+      secret: rotated.secret,
+      data: { key: rotated.key, secret: rotated.secret },
+    },
+    200,
+    NO_STORE_HEADERS
+  );
+});
+
+// --- Usage API ---
+
+app.get("/api/v1/usage", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({
+      success: true,
+      mode: "github",
+      quota_enabled: false,
+      usage: { emoji_used: 0, search_used: 0 },
+    });
+  }
+  const snap = await buildQuotaSnapshot(c.env, auth.user);
+  return c.json(
+    {
+      success: true,
+      mode: "github",
+      plan: snap.plan.id,
+      unlimited: snap.unlimited,
+      usage: {
+        emoji_used: snap.quota.emoji_used,
+        search_used: snap.quota.search_used,
+      },
+      quota: snap.quota,
+    },
+    200,
+    NO_STORE_HEADERS
+  );
+});
+
+app.get("/api/v1/usage/history", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  let history: Record<string, unknown>[] = [];
+  if (await hasTable(c.env.DB, "usage_periods")) {
+    const res = await c.env.DB.prepare(
+      `SELECT period_id, emoji_used, search_used, reset_at, updated_at
+       FROM usage_periods WHERE user_id = ? ORDER BY period_id DESC LIMIT 30`
+    )
+      .bind(auth.user.id)
+      .all<Record<string, unknown>>();
+    history = res.results ?? [];
+  }
+  return c.json({ success: true, history }, 200, NO_STORE_HEADERS);
+});
+
+app.get("/api/v1/usage/keys", async (c) => {
+  const auth = await resolveAuth(c);
+  if (!auth) {
+    return c.json({ success: false, error: "AUTHENTICATION_REQUIRED" }, 401);
+  }
+  const keys = await listApiKeys(c.env, auth.user.id);
+  return c.json({ success: true, keys }, 200, NO_STORE_HEADERS);
+});
+
+// --- Still-Disabled Future Endpoints (require R2 / Admin secrets) ---
+
 app.all("/api/v1/admin/*", (c) => featureUnavailable(c));
 app.all("/api/v1/import/*", (c) => featureUnavailable(c));
 

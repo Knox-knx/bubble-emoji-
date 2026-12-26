@@ -43,7 +43,7 @@ export class QuotaEnforcer implements DurableObject {
     ).bind(planId).first<Record<string, unknown>>();
     if (!row) return null;
     return {
-      id: String(row.id) as "free" | "pro" | "business",
+      id: String(row.id) as Plan["id"],
       name: String(row.name),
       slug: String(row.slug),
       daily_emoji_limit: Number(row.daily_emoji_limit),

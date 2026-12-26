@@ -11,6 +11,8 @@
     "db:migrate:remote": "wrangler d1 migrations apply bubble-emoji-cloud",
     "db:seed": "wrangler d1 execute bubble-emoji-cloud --local --file=./seed/bubble_d1_seed.sql",
     "db:seed:remote": "wrangler d1 execute bubble-emoji-cloud --remote --file=./seed/bubble_d1_seed.sql",
+    "db:seed:auth": "wrangler d1 execute bubble-emoji-cloud --local --file=./seed/0002_auth_and_plans.sql",
+    "db:seed:auth:remote": "wrangler d1 execute bubble-emoji-cloud --remote --file=./seed/0002_auth_and_plans.sql",
     "seed:generate": "python3 scripts/generate-d1-seed.py",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -402,20 +402,12 @@ describe("Worker integration (real SQLite D1 + GitHub storage)", () => {
     expect(((await empty.json()) as any).results).toEqual([]);
   });
 
-  it("gates all disabled future-API endpoints with 503 FEATURE_UNAVAILABLE", async () => {
+  it("gates R2/admin-only future endpoints with 503 FEATURE_UNAVAILABLE", async () => {
     const disabled: Array<[string, string]> = [
-      ["POST", "/api/v1/auth/register"],
-      ["POST", "/api/v1/auth/login"],
-      ["POST", "/api/v1/auth/logout"],
-      ["GET", "/api/v1/account"],
-      ["GET", "/api/v1/keys"],
-      ["POST", "/api/v1/keys"],
-      ["DELETE", "/api/v1/keys/k1"],
       ["POST", "/api/v1/admin/users"],
       ["POST", "/api/v1/admin/health"],
       ["POST", "/api/v1/import/upload"],
       ["POST", "/api/v1/import/manifest"],
-      ["GET", "/api/v1/usage/history"],
       ["GET", "/api/v1/emojis/e-heart/download"],
     ];
 
@@ -427,6 +419,100 @@ describe("Worker integration (real SQLite D1 + GitHub storage)", () => {
 
     const usage = await req(env, "GET", "/api/v1/usage");
     expect(usage.status).toBe(200);
+  });
+
+  it("supports register, login, account (unlimited), API key CRUD, Bearer auth, and logout", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const authSql = fs.readFileSync(
+      path.resolve(process.cwd(), "seed/0002_auth_and_plans.sql"),
+      "utf8"
+    );
+    db.exec(authSql);
+
+    const postJson = (p: string, body: unknown, headers: Record<string, string> = {}) =>
+      appModule.fetch(
+        new Request(`https://bubble.workers.dev${p}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as ExecutionContext
+      );
+
+    // Register
+    const reg = await postJson("/api/v1/auth/register", {
+      email: "owner@bubble.test",
+      name: "Louis",
+      password: "StrongPassword123!",
+    });
+    expect(reg.status).toBe(201);
+    const regJson = (await reg.json()) as any;
+    expect(regJson.user.password_hash).toBeUndefined();
+    const setCookie = reg.headers.get("set-cookie") || "";
+    expect(setCookie).toContain("bubble_session=");
+    const cookie = setCookie.split(";")[0];
+
+    // Upgrade to permanent unlimited plan (as done in DB)
+    db.prepare("UPDATE users SET plan = 'unlimited', email_verified = 1 WHERE email = ?")
+      .bind("owner@bubble.test")
+      .run();
+
+    // Wrong password rejected
+    const badLogin = await postJson("/api/v1/auth/login", {
+      email: "owner@bubble.test",
+      password: "wrong-password",
+    });
+    expect(badLogin.status).toBe(401);
+
+    // Account returns permanent unlimited quota
+    const acc = await req(env, "GET", "/api/v1/account", { Cookie: cookie });
+    expect(acc.status).toBe(200);
+    const accJson = (await acc.json()) as any;
+    expect(accJson.unlimited).toBe(true);
+    expect(accJson.quota.emoji_remaining).toBe("Unlimited");
+    expect(accJson.quota.search_remaining).toBe("Unlimited");
+
+    // Create API key
+    const createKey = await postJson("/api/v1/keys", { name: "Bubble Chats" }, { Cookie: cookie });
+    expect(createKey.status).toBe(201);
+    const ckJson = (await createKey.json()) as any;
+    expect(ckJson.secret).toMatch(/^bbl_live_/);
+    const keyId = ckJson.key.id;
+
+    // Validate Bearer token on /api/v1/account
+    const bearerAcc = await req(env, "GET", "/api/v1/account", {
+      Authorization: `Bearer ${ckJson.secret}`,
+    });
+    expect(bearerAcc.status).toBe(200);
+    expect(((await bearerAcc.json()) as any).auth_type).toBe("bearer");
+
+    // List keys never exposes secret/hash
+    const listKeys = await req(env, "GET", "/api/v1/keys", { Cookie: cookie });
+    expect(listKeys.status).toBe(200);
+    const lkJson = (await listKeys.json()) as any;
+    expect(lkJson.keys.length).toBe(1);
+    expect(lkJson.keys[0].key_hash).toBeUndefined();
+    expect(lkJson.max_api_keys).toBe(100);
+
+    // Usage history works
+    const hist = await req(env, "GET", "/api/v1/usage/history", { Cookie: cookie });
+    expect(hist.status).toBe(200);
+
+    // Rotate & revoke
+    const rot = await postJson(`/api/v1/keys/${keyId}/rotate`, {}, { Cookie: cookie });
+    expect(rot.status).toBe(200);
+    const rotJson = (await rot.json()) as any;
+    expect(rotJson.secret).not.toBe(ckJson.secret);
+    const del = await req(env, "DELETE", `/api/v1/keys/${rotJson.key.id}`, { Cookie: cookie });
+    expect(del.status).toBe(200);
+
+    // Logout invalidates session
+    const logout = await postJson("/api/v1/auth/logout", {}, { Cookie: cookie });
+    expect(logout.status).toBe(200);
+    const after = await req(env, "GET", "/api/v1/account", { Cookie: cookie });
+    expect(after.status).toBe(401);
   });
 
   it("returns JSON 404 for unknown /api/* routes and serves static ASSETS for web UI routes", async () => {

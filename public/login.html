@@ -24,7 +24,7 @@
         <label>Password</label>
         <input type="password" name="password" required placeholder="••••••••">
       </div>
-      <button type="submit" class="btn btn-primary" style="width:100">Sign in</button>
+      <button type="submit" class="btn btn-primary" style="width:100%">Sign in</button>
     </form>
     <p style="margin-top:1rem;color:var(--text-muted);font-size:0.88rem">Don't have an account? <a href="/register.html" style="color:var(--cyan)">Create one</a></p>
   </div>
@@ -46,7 +46,7 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     body: { email: fd.get("email"), password: fd.get("password") }
   });
   const msg = document.getElementById("msg");
-  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${res.data.error || "Login failed"}</div>`; return; }
+  if (!res.ok) { msg.innerHTML = `<div class="alert alert-error">${window.Bubble.escapeHtml(res.data.message || res.data.error || "Login failed")}</div>`; return; }
   msg.innerHTML = `<div class="alert alert-success">Signed in — redirecting…</div>`;
   setTimeout(() => { location.href = "/dashboard.html"; }, 600);
 });
