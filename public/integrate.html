@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Embed &amp; SDK — BUBBLE Emoji Cloud</title>
+<link rel="stylesheet" href="/css/style.css">
+<style>
+.snippet { position: relative; background: #030712; border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; overflow-x: auto; font-size: 0.8rem; color: #67e8f9; margin-top: 0.75rem; }
+.copy-btn { position: absolute; top: 0.5rem; right: 0.5rem; font-size: 0.72rem; padding: 0.25rem 0.6rem; }
+.demo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-top: 1.25rem; }
+@media (max-width: 820px) { .demo-grid { grid-template-columns: 1fr; } }
+.picked-box { background: #030712; border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; min-height: 160px; }
+</style>
+</head>
+<body>
+<div id="bubble-config" data-api-base="" style="display:none"></div>
+
+<header>
+  <div class="container header-inner">
+    <div class="brand"><div class="brand-mark">B</div><span>BUBBLE Emoji Cloud</span></div>
+    <nav><ul>
+      <li><a href="/">Home</a></li>
+      <li><a href="/explore.html">Explore</a></li>
+      <li><a href="/integrate.html" class="active">Embed &amp; SDK</a></li>
+      <li><a href="/docs.html">Docs</a></li>
+      <li><a href="/status.html">Status</a></li>
+    </ul></nav>
+  </div>
+</header>
+
+<section class="section" style="padding-top:1.25rem">
+  <div class="container">
+    <h1 style="font-size:1.75rem;font-weight:800;letter-spacing:-0.02em">Use BUBBLE Emoji Anywhere (Zero-Load Mode)</h1>
+    <p style="color:var(--text-muted);margin-top:0.5rem;max-width:760px">Drop emojis into any website, React/Next/Vue app, WordPress site, Bubble Chats, or mobile WebView. By default the SDK fetches the edge-cached static <code>/catalogue/lite.json</code> once (0 Worker invocations, 0 D1 reads) and runs search locally in &lt;1 ms.</p>
+
+    <div class="demo-grid">
+      <div class="card">
+        <h3 style="margin-bottom:0.5rem">Live Picker Component (<code>&lt;bubble-emoji-picker&gt;</code>)</h3>
+        <bubble-emoji-picker id="livePicker" style="height:400px"></bubble-emoji-picker>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:0.5rem">Selected Emoji Preview</h3>
+        <div class="picked-box" id="pickedBox">
+          <p style="color:var(--text-muted);font-size:0.9rem">Click any emoji in the picker on the left to inspect its live <code>&lt;bubble-emoji&gt;</code> render and JSON payload.</p>
+        </div>
+        <h4 style="margin:1rem 0 0.35rem;font-size:0.85rem;color:var(--text-muted)">Inline Web Component Demo</h4>
+        <div style="display:flex;gap:1rem;align-items:center;padding:0.75rem;background:#030712;border:1px solid var(--border);border-radius:var(--radius)">
+          <bubble-emoji emoji-id="172f917497febc8331923fa13aef9288b3d94e156152af82bea507007a0306eb" size="48"></bubble-emoji>
+          <bubble-emoji emoji-id="566d581962149d32ad66f0a610688a0d479f9be15ef6676eefd342ede5c7cae7" size="48"></bubble-emoji>
+          <span style="font-size:0.8rem;color:var(--text-muted)">Lazy-loaded TGS stickers via IntersectionObserver</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:1.5rem">
+      <h3>1. Drop-in HTML / Any Website (Web Components)</h3>
+      <div class="snippet"><button class="btn btn-ghost copy-btn" data-copy="s1">Copy</button><pre id="s1"></pre></div>
+    </div>
+
+    <div class="card" style="margin-top:1rem">
+      <h3>2. 1-Line <code>&lt;iframe&gt;</code> Embed (No-Code / CMS / WebView)</h3>
+      <div class="snippet"><button class="btn btn-ghost copy-btn" data-copy="s2">Copy</button><pre id="s2"></pre></div>
+    </div>
+
+    <div class="card" style="margin-top:1rem">
+      <h3>3. Ultra-Low-Load REST API (<code>?compact=1</code>, <code>/batch</code>, <code>/meta</code>)</h3>
+      <div class="snippet"><button class="btn btn-ghost copy-btn" data-copy="s3">Copy</button><pre id="s3"></pre></div>
+    </div>
+
+    <div class="card" style="margin-top:1rem">
+      <h3>4. React / Next.js / TypeScript</h3>
+      <div class="snippet"><button class="btn btn-ghost copy-btn" data-copy="s4">Copy</button><pre id="s4"></pre></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="container" style="border-top:1px solid var(--border);padding:2rem 0;color:var(--text-muted);font-size:0.85rem;text-align:center">
+    BUBBLE Emoji Cloud &middot; Universal SDK &amp; Embed Hub
+  </div>
+</footer>
+
+<script src="/sdk/bubble-emoji.js"></script>
+<script>
+const ORIGIN = location.origin;
+
+const snippets = {
+  s1: `<script src="${ORIGIN}/sdk/bubble-emoji.js"><\/script>
+
+<!-- Single lazy animated emoji -->
+<bubble-emoji emoji-id="172f917497febc8331923fa13aef9288b3d94e156152af82bea507007a0306eb" size="48"></bubble-emoji>
+
+<!-- Full searchable emoji picker (0 Worker/D1 load) -->
+<bubble-emoji-picker theme="dark" style="width:340px;height:420px"></bubble-emoji-picker>
+<script>
+  document.querySelector("bubble-emoji-picker").addEventListener("bubble-select", (e) => {
+    console.log("Selected emoji:", e.detail);
+  });
+<\/script>`,
+  s2: `<iframe
+  src="${ORIGIN}/embed/picker.html?theme=dark"
+  width="340"
+  height="420"
+  style="border:0;border-radius:14px"
+  loading="lazy">
+</iframe>
+<script>
+  window.addEventListener("message", (event) => {
+    if (event.origin !== "${ORIGIN}") return;
+    if (event.data?.type === "bubble-emoji:select") {
+      console.log("Picked:", event.data.emoji);
+    }
+  });
+<\/script>`,
+  s3: `# Service & SDK discovery manifest
+GET ${ORIGIN}/api/v1/meta
+
+# Direct static CDN catalogue snapshot (0 Worker hits, 0 D1 reads, ~140 KB gzip)
+GET ${ORIGIN}/catalogue/lite.json
+
+# Compact API payload (~5x smaller JSON, edge-cached with ETag / 304)
+GET ${ORIGIN}/api/v1/emojis?page=1&page_size=24&compact=1
+GET ${ORIGIN}/api/v1/search?q=red%20heart&compact=1
+
+# Batch resolve up to 50 emoji IDs in 1 request (for chat message lists)
+GET ${ORIGIN}/api/v1/emojis/batch?ids=ID1,ID2,ID3&compact=1`,
+  s4: `// Works with window.BubbleEmoji (types available at ${ORIGIN}/sdk/bubble-emoji.d.ts)
+const client = window.BubbleEmoji.createClient({
+  baseUrl: "${ORIGIN}",
+  mode: "auto", // uses static lite.json first (0 Worker/D1 load), falls back to API
+});
+
+const { results } = await client.search("red heart", { pageSize: 20 });
+const chatEmojis = await client.resolveBatch([id1, id2, id3]);
+const lottieJson = await client.loadTgsJson(results[0]); // cached + DecompressionStream`
+};
+
+Object.entries(snippets).forEach(([id, text]) => {
+  document.getElementById(id).textContent = text;
+});
+
+document.querySelectorAll("[data-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const target = document.getElementById(btn.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(target.textContent);
+      const prev = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => (btn.textContent = prev), 1500);
+    } catch {
+      btn.textContent = "Select & Copy";
+    }
+  });
+});
+
+document.getElementById("livePicker").addEventListener("bubble-select", (ev) => {
+  const emoji = ev.detail;
+  const box = document.getElementById("pickedBox");
+  box.innerHTML = "";
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:1rem;align-items:center;margin-bottom:0.75rem";
+  const preview = document.createElement("bubble-emoji");
+  preview.setAttribute("emoji-id", emoji.id);
+  preview.setAttribute("size", "64");
+  const meta = document.createElement("div");
+  const title = document.createElement("div");
+  title.style.cssText = "font-weight:700;font-size:1rem";
+  title.textContent = emoji.name;
+  const sub = document.createElement("div");
+  sub.style.cssText = "font-size:0.8rem;color:var(--text-muted)";
+  sub.textContent = `${emoji.format.toUpperCase()} · ${emoji.category} · ${emoji.file_size} B`;
+  meta.appendChild(title);
+  meta.appendChild(sub);
+  row.appendChild(preview);
+  row.appendChild(meta);
+  const pre = document.createElement("pre");
+  pre.style.cssText = "font-size:0.72rem;overflow:auto;color:#67e8f9;max-height:220px;margin:0";
+  pre.textContent = JSON.stringify(
+    {
+      id: emoji.id,
+      name: emoji.name,
+      format: emoji.format,
+      asset_url: emoji.asset_url,
+      fallback_url: emoji.fallback_url,
+      proxy_url: emoji.proxy_url,
+    },
+    null,
+    2
+  );
+  box.appendChild(row);
+  box.appendChild(pre);
+});
+</script>
+</body>
+</html>

@@ -26,6 +26,7 @@ PACK_CATALOGUE_PATH = ROOT / "reports" / "PACK_CATALOGUE.json"
 ASSETS_DIR = ROOT / "github-storage" / "assets"
 CATALOGUE_DIR = ROOT / "github-storage" / "catalogue"
 SEED_SQL_PATH = ROOT / "seed" / "bubble_d1_seed.sql"
+LITE_JSON_PATH = ROOT / "public" / "catalogue" / "lite.json"
 
 CATEGORIES = [
     ("celebration", "Celebration", "Birthday and festive animated emojis"),
@@ -437,6 +438,61 @@ def main() -> None:
         json.dumps(catalogue_index, indent=2) + "\n", encoding="utf-8"
     )
     print("Updated github-storage/catalogue/{packs,categories,catalogue-index}.json.")
+
+    # Generate ultra-compact static catalogue snapshot for zero-Worker-load external apps & SDK.
+    cat_index = {slug: i for i, (slug, _, _) in enumerate(CATEGORIES)}
+    cat_counts: dict[str, int] = defaultdict(int)
+    for e in emojis_out:
+        cat_counts[e["category"]] += 1
+
+    pack_index = {p["id"]: i for i, p in enumerate(packs_out)}
+    sha_to_packs: dict[str, list[int]] = defaultdict(list)
+    for pid, shas in sorted(pack_members.items()):
+        pidx = pack_index.get(pid)
+        if pidx is None:
+            continue
+        for sha in shas:
+            sha_to_packs[sha].append(pidx)
+
+    fmt_index = {fmt: i for i, fmt in enumerate(formats_list)}
+    lite_items = [
+        [
+            e["id"],
+            e["name"],
+            cat_index.get(e["category"], 0),
+            fmt_index[e["format"]],
+            e["sha256"],
+            e["file_size"],
+            sorted(sha_to_packs.get(e["sha256"], [])),
+        ]
+        for e in sorted(emojis_out, key=lambda x: (x["name"].lower(), x["id"]))
+    ]
+    lite_payload = {
+        "cdn": {
+            "repo": "Knox-knx/bubble-emoji-",
+            "branch": "main",
+            "prefix": "github-storage/assets",
+            "primary": "https://cdn.jsdelivr.net/gh/Knox-knx/bubble-emoji-@main/github-storage/assets",
+            "raw": "https://raw.githubusercontent.com/Knox-knx/bubble-emoji-/main/github-storage/assets",
+        },
+        "fmts": formats_list,
+        "cats": [[slug, name, cat_counts.get(slug, 0)] for slug, name, _ in CATEGORIES],
+        "packs": [[p["id"], p["name"], p["slug"], p["file_count"]] for p in packs_out],
+        "items": lite_items,
+    }
+    raw_body = json.dumps(lite_payload, separators=(",", ":"), ensure_ascii=False)
+    version = hashlib.sha256(raw_body.encode("utf-8")).hexdigest()[:12]
+    lite_out = {"v": version, **lite_payload}
+    LITE_JSON_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LITE_JSON_PATH.write_text(
+        json.dumps(lite_out, separators=(",", ":"), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    raw_size = LITE_JSON_PATH.stat().st_size
+    gz_size = len(gzip.compress(LITE_JSON_PATH.read_bytes(), compresslevel=9))
+    print(
+        f"Wrote {LITE_JSON_PATH} (v={version}, raw={raw_size / 1024:.1f} KB, gzip={gz_size / 1024:.1f} KB)."
+    )
 
 
 if __name__ == "__main__":

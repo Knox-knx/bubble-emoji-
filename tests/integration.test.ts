@@ -6,7 +6,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import appModule from "../src/index";
+import appModule, { clearMemoryCache } from "../src/index";
 import { validateApiKey } from "../src/lib/auth";
 import { generateApiKey, hashPassword } from "../src/lib/crypto";
 import type { Env } from "../src/types";
@@ -184,6 +184,7 @@ describe("Worker integration (real SQLite D1 + GitHub storage)", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
+    clearMemoryCache();
     db = new SqliteD1Database();
     seedCatalogue(db);
     env = makeEnv(db);
@@ -461,5 +462,57 @@ describe("Worker integration (real SQLite D1 + GitHub storage)", () => {
     const bad = await validateApiKey(authEnv, "bbl_live_wrongsecret");
     expect(bad.error).toBe("INVALID_API_KEY");
     authDb.close();
+  });
+
+  it("serves /api/v1/meta discovery manifest with SDK, static catalogue, and limits", async () => {
+    const res = await req(env, "GET", "/api/v1/meta");
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    expect(json.success).toBe(true);
+    expect(json.static_catalogue).toBe("https://bubble.workers.dev/catalogue/lite.json");
+    expect(json.sdk.js).toBe("https://bubble.workers.dev/sdk/bubble-emoji.js");
+    expect(json.sdk.embed_picker).toBe("https://bubble.workers.dev/embed/picker.html");
+    expect(json.limits.max_batch_ids).toBe(50);
+  });
+
+  it("supports ?compact=1 payloads, /api/v1/emojis/batch, canonical cache hits, and 304 ETag", async () => {
+    // First call: MISS with ETag.
+    const first = await req(env, "GET", "/api/v1/emojis?page=1&format=tgs&compact=1");
+    expect(first.status).toBe(200);
+    expect(first.headers.get("X-Edge-Cache")).toBe("MISS");
+    const etag = first.headers.get("ETag") || "";
+    expect(etag).toMatch(/^W\/"/);
+    const firstJson = (await first.json()) as any;
+    expect(firstJson.cdn.proxy_template).toBe("https://bubble.workers.dev/api/v1/emojis/{id}/file");
+    expect(firstJson.emojis[0]).toHaveProperty("n");
+    expect(firstJson.emojis[0]).toHaveProperty("url");
+    expect(firstJson.emojis[0]).not.toHaveProperty("fallback_url");
+
+    // Reordered query params hit the SAME canonical cache entry (0 extra D1 reads!).
+    const second = await req(env, "GET", "/api/v1/emojis?compact=1&format=tgs&page=1");
+    expect(second.status).toBe(200);
+    expect(second.headers.get("X-Edge-Cache")).toBe("MEM");
+
+    // Conditional request with matching ETag returns 304 empty body.
+    const notMod = await req(env, "GET", "/api/v1/emojis?compact=1&format=tgs&page=1", {
+      "If-None-Match": etag,
+    });
+    expect(notMod.status).toBe(304);
+    expect(await notMod.text()).toBe("");
+
+    // Batch lookup preserves order, deduplicates, and supports sha256.
+    const batch = await req(
+      env,
+      "GET",
+      `/api/v1/emojis/batch?ids=e-webm,e-heart,e-webm,${SHA_DISCORD}&compact=1`
+    );
+    expect(batch.status).toBe(200);
+    const bJson = (await batch.json()) as any;
+    expect(bJson.count).toBe(3);
+    expect(bJson.emojis.map((e: any) => e.id)).toEqual(["e-webm", "e-heart", "e-discord"]);
+
+    // Missing ids returns 400.
+    const badBatch = await req(env, "GET", "/api/v1/emojis/batch");
+    expect(badBatch.status).toBe(400);
   });
 });

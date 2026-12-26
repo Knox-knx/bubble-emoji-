@@ -25,12 +25,17 @@ import type {
 import { normalizePagination, paginationMeta } from "./lib/db";
 import {
   buildAssetUrls,
+  canonicalCacheUrl,
+  computeWeakEtag,
   escapeLikePattern,
   fetchAssetWithFallback,
   formatToContentType,
+  getCdnTemplates,
   getGitHubConfig,
   parseAllowedOrigins,
+  parseBatchIds,
   SUPPORTED_ASSET_FORMATS,
+  toCompactEmoji,
 } from "./lib/github";
 
 type AppContext = Context<{ Bindings: Env }>;
@@ -53,7 +58,7 @@ app.use("*", async (c, next) => {
     origin,
     allowMethods: ["GET", "HEAD", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type", "Authorization", "If-None-Match"],
-    exposeHeaders: ["ETag", "X-Asset-Source", "X-Cache", "X-Total-Count"],
+    exposeHeaders: ["ETag", "X-Asset-Source", "X-Cache", "X-Edge-Cache", "X-Total-Count"],
     maxAge: 86400,
   });
   return corsMiddleware(c, next);
@@ -94,6 +99,133 @@ function getCache(): Cache | null {
   if (typeof caches === "undefined") return null;
   const cfCaches = caches as unknown as { default?: Cache };
   return cfCaches.default ?? null;
+}
+
+// Bounded in-isolate TTL cache (cuts D1 reads dramatically across warm requests).
+const MEM_CACHE_MAX_ENTRIES = 120;
+const MEM_CACHE = new Map<string, { expiresAt: number; body: string; etag: string; extraHeaders: Record<string, string> }>();
+
+function setMemCache(key: string, entry: { expiresAt: number; body: string; etag: string; extraHeaders: Record<string, string> }) {
+  if (MEM_CACHE.size >= MEM_CACHE_MAX_ENTRIES) {
+    const oldest = MEM_CACHE.keys().next().value;
+    if (oldest !== undefined) MEM_CACHE.delete(oldest);
+  }
+  MEM_CACHE.set(key, entry);
+}
+
+function isCompactRequest(c: AppContext): boolean {
+  const compact = c.req.query("compact");
+  const fields = c.req.query("fields");
+  return compact === "1" || compact === "true" || fields === "compact";
+}
+
+function serializeEmojis(c: AppContext, rows: EmojiRecord[]) {
+  const config = getGitHubConfig(c.env);
+  if (isCompactRequest(c)) {
+    return {
+      compact: true,
+      items: rows.map((e) => toCompactEmoji(config, e)),
+      cdn: getCdnTemplates(config, getRequestOrigin(c)),
+    };
+  }
+  return {
+    compact: false,
+    items: rows.map((e) => enrichEmoji(e, c)),
+    cdn: undefined,
+  };
+}
+
+async function withCachedJson(
+  c: AppContext,
+  edgeTtlSeconds: number,
+  build: () => Promise<{ payload: unknown; status?: 200 | 400 | 404; extraHeaders?: Record<string, string> }>
+): Promise<Response> {
+  const browserTtl = Math.min(300, edgeTtlSeconds);
+  const swr = edgeTtlSeconds * 4;
+  const cacheControl = `public, max-age=${browserTtl}, s-maxage=${edgeTtlSeconds}, stale-while-revalidate=${swr}`;
+  const canonicalUrl = canonicalCacheUrl(c.req.url);
+  const ifNoneMatch = c.req.header("if-none-match") ?? null;
+
+  // Tier 1: isolate memory cache
+  const mem = MEM_CACHE.get(canonicalUrl);
+  if (mem && Date.now() < mem.expiresAt) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": cacheControl,
+      ETag: mem.etag,
+      "X-Edge-Cache": "MEM",
+      ...mem.extraHeaders,
+    };
+    if (etagMatches(ifNoneMatch, mem.etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(c.req.method === "HEAD" ? null : mem.body, { status: 200, headers });
+  }
+
+  // Tier 2: Cloudflare Edge Cache
+  const cache = getCache();
+  const cacheKey = new Request(canonicalUrl, { method: "GET" });
+  if (cache) {
+    const edgeHit = await cache.match(cacheKey);
+    if (edgeHit) {
+      const etag = edgeHit.headers.get("etag") ?? "";
+      const headers = new Headers(edgeHit.headers);
+      headers.set("X-Edge-Cache", "HIT");
+      if (etag && etagMatches(ifNoneMatch, etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(c.req.method === "HEAD" ? null : edgeHit.body, {
+        status: edgeHit.status,
+        headers,
+      });
+    }
+  }
+
+  const result = await build();
+  const status = result.status ?? 200;
+  const body = JSON.stringify(result.payload);
+  const extraHeaders = result.extraHeaders ?? {};
+
+  // Never cache non-200 error responses.
+  if (status !== 200) {
+    return new Response(c.req.method === "HEAD" ? null : body, {
+      status,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...extraHeaders,
+      },
+    });
+  }
+
+  const etag = computeWeakEtag(body);
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": cacheControl,
+    ETag: etag,
+    "X-Edge-Cache": "MISS",
+    ...extraHeaders,
+  };
+
+  setMemCache(canonicalUrl, {
+    expiresAt: Date.now() + Math.min(300, edgeTtlSeconds) * 1000,
+    body,
+    etag,
+    extraHeaders,
+  });
+
+  if (cache && c.req.method === "GET") {
+    const cacheRes = new Response(body, { status: 200, headers });
+    const putPromise = cache.put(cacheKey, cacheRes).catch(() => {});
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === "function") {
+      c.executionCtx.waitUntil(putPromise);
+    }
+  }
+
+  if (etagMatches(ifNoneMatch, etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
 }
 
 function jsonWithMethod(
@@ -715,251 +847,372 @@ app.on(["GET", "HEAD"], "/health/deep", async (c) => {
   );
 });
 
+// --- Discovery Manifest (/api/v1/meta) ---
+
+app.on(["GET", "HEAD"], "/api/v1/meta", (c) =>
+  withCachedJson(c, 3600, async () => {
+    const config = getGitHubConfig(c.env);
+    const origin = getRequestOrigin(c);
+    return {
+      payload: {
+        success: true,
+        service: "bubble-emoji-cloud",
+        api_version: c.env.API_VERSION || "v1",
+        mode: "github",
+        cdn: getCdnTemplates(config, origin),
+        static_catalogue: `${origin}/catalogue/lite.json`,
+        sdk: {
+          js: `${origin}/sdk/bubble-emoji.js`,
+          types: `${origin}/sdk/bubble-emoji.d.ts`,
+          embed_picker: `${origin}/embed/picker.html`,
+          integrate_docs: `${origin}/integrate.html`,
+        },
+        limits: {
+          max_page_size: 100,
+          max_batch_ids: 50,
+          max_search_length: 100,
+          max_search_terms: 6,
+        },
+        endpoints: {
+          meta: "/api/v1/meta",
+          bootstrap: "/api/v1/bubble/bootstrap",
+          categories: "/api/v1/categories",
+          packs: "/api/v1/packs",
+          pack_emojis: "/api/v1/packs/:id/emojis",
+          emojis: "/api/v1/emojis",
+          emojis_batch: "/api/v1/emojis/batch?ids=id1,id2",
+          search: "/api/v1/search?q=heart",
+          emoji_file: "/api/v1/emojis/:id/file",
+          emoji_asset: "/api/v1/emojis/:id/asset",
+          health: "/health",
+          ready: "/health/ready",
+          deep: "/health/deep",
+        },
+      },
+    };
+  })
+);
+
 // --- Bubble Chats Bootstrap / Catalogue Summary ---
 
-const handleBootstrap = async (c: AppContext) => {
-  const config = getGitHubConfig(c.env);
-  const origin = getRequestOrigin(c);
+const handleBootstrap = (c: AppContext) =>
+  withCachedJson(c, 300, async () => {
+    const config = getGitHubConfig(c.env);
+    const origin = getRequestOrigin(c);
 
-  const [categories, packs, totalEmojis, formatRes] = await Promise.all([
-    queryCategories(c.env.DB),
-    queryPacks(c.env.DB, { status: "all", includeEmpty: false }),
-    getScalarCount(c.env.DB, "SELECT COUNT(*) AS count FROM emojis WHERE status = 'published'"),
-    c.env.DB.prepare(
-      "SELECT LOWER(format) AS format, COUNT(*) AS count FROM emojis WHERE status = 'published' GROUP BY LOWER(format) ORDER BY format ASC"
-    ).all<{ format: string; count: number }>(),
-  ]);
+    const [categories, packs, totalEmojis, formatRes] = await Promise.all([
+      queryCategories(c.env.DB),
+      queryPacks(c.env.DB, { status: "all", includeEmpty: false }),
+      getScalarCount(c.env.DB, "SELECT COUNT(*) AS count FROM emojis WHERE status = 'published'"),
+      c.env.DB.prepare(
+        "SELECT LOWER(format) AS format, COUNT(*) AS count FROM emojis WHERE status = 'published' GROUP BY LOWER(format) ORDER BY format ASC"
+      ).all<{ format: string; count: number }>(),
+    ]);
 
-  const formats = Object.fromEntries(
-    (formatRes.results ?? []).map((r) => [r.format, Number(r.count ?? 0)])
-  );
+    const formats = Object.fromEntries(
+      (formatRes.results ?? []).map((r) => [r.format, Number(r.count ?? 0)])
+    );
 
-  return c.json(
-    {
-      success: true,
-      mode: "github",
-      api_version: c.env.API_VERSION || "v1",
-      stats: {
-        total_emojis: totalEmojis,
-        total_packs: packs.length,
-        total_categories: categories.length,
-        formats,
+    return {
+      payload: {
+        success: true,
+        mode: "github",
+        api_version: c.env.API_VERSION || "v1",
+        stats: {
+          total_emojis: totalEmojis,
+          total_packs: packs.length,
+          total_categories: categories.length,
+          formats,
+        },
+        cdn: {
+          provider: config.cdn,
+          repo: config.repo,
+          branch: config.branch,
+          prefix: config.prefix,
+          proxy_template: `${origin}/api/v1/emojis/{id}/file`,
+        },
+        static_catalogue: `${origin}/catalogue/lite.json`,
+        categories,
+        packs,
       },
-      cdn: {
-        provider: config.cdn,
-        repo: config.repo,
-        branch: config.branch,
-        prefix: config.prefix,
-        proxy_template: `${origin}/api/v1/emojis/{id}/file`,
-      },
-      categories,
-      packs,
-    },
-    200,
-    { "Cache-Control": "public, max-age=300, s-maxage=300" }
-  );
-};
+    };
+  });
 
-app.get("/api/v1/bubble/bootstrap", handleBootstrap);
-app.get("/api/v1/catalog", handleBootstrap);
+app.on(["GET", "HEAD"], "/api/v1/bubble/bootstrap", handleBootstrap);
+app.on(["GET", "HEAD"], "/api/v1/catalog", handleBootstrap);
 
 // --- Categories API ---
 
-app.get("/api/v1/categories", async (c) => {
-  const categories = await queryCategories(c.env.DB);
-  return c.json(
-    { success: true, categories, total: categories.length },
-    200,
-    { "Cache-Control": "public, max-age=300, s-maxage=300" }
-  );
-});
+app.on(["GET", "HEAD"], "/api/v1/categories", (c) =>
+  withCachedJson(c, 300, async () => {
+    const categories = await queryCategories(c.env.DB);
+    return {
+      payload: { success: true, categories, total: categories.length },
+    };
+  })
+);
 
 // --- Packs API ---
 
-app.get("/api/v1/packs", async (c) => {
-  const status = c.req.query("status") || "all";
-  const includeEmpty = c.req.query("include_empty") !== "false";
-  const packs = await queryPacks(c.env.DB, { status, includeEmpty });
-  return c.json(
-    { success: true, packs, total: packs.length },
-    200,
-    { "Cache-Control": "public, max-age=60, s-maxage=300" }
-  );
-});
+app.on(["GET", "HEAD"], "/api/v1/packs", (c) =>
+  withCachedJson(c, 300, async () => {
+    const status = c.req.query("status") || "all";
+    const includeEmpty = c.req.query("include_empty") !== "false";
+    const packs = await queryPacks(c.env.DB, { status, includeEmpty });
+    return {
+      payload: { success: true, packs, total: packs.length },
+    };
+  })
+);
 
-app.get("/api/v1/packs/:id", async (c) => {
-  const packId = c.req.param("id");
-  const pack = await getPackByIdOrSlug(c.env.DB, packId);
-  if (!pack) {
-    return c.json({ success: false, error: "PACK_NOT_FOUND", message: "Pack not found" }, 404);
-  }
-
-  const packCond = await buildPackCondition(c.env.DB, pack.id);
-  const emojiCount = await getScalarCount(
-    c.env.DB,
-    `SELECT COUNT(*) AS count FROM emojis WHERE ${packCond.clause}`,
-    packCond.params
-  );
-
-  const includeEmojis = c.req.query("include_emojis") === "true";
-  let emojis: EmojiWithUrls[] | undefined;
-  if (includeEmojis) {
-    const { page, pageSize } = parsePageParams(c, 50, 100);
-    const list = await queryEmojis(c.env.DB, page, pageSize, {
-      packId: pack.id,
-      status: "all",
-    });
-    emojis = list.emojis.map((e) => enrichEmoji(e, c));
-  }
-
-  return c.json(
-    {
-      success: true,
-      pack: {
-        ...pack,
-        file_count: Number(pack.file_count ?? 0) > 0 ? Number(pack.file_count) : emojiCount,
-        emoji_count: emojiCount,
-      },
-      emoji_count: emojiCount,
-      ...(emojis ? { emojis } : {}),
-    },
-    200,
-    { "Cache-Control": "public, max-age=60, s-maxage=300" }
-  );
-});
-
-app.get("/api/v1/packs/:id/emojis", async (c) => {
-  const packId = c.req.param("id");
-  const pack = await getPackByIdOrSlug(c.env.DB, packId);
-  if (!pack) {
-    return c.json({ success: false, error: "PACK_NOT_FOUND", message: "Pack not found" }, 404);
-  }
-
-  const { page, pageSize } = parsePageParams(c, 50, 100);
-  const format = c.req.query("format") || null;
-  const status = c.req.query("status") || "published";
-  const result = await queryEmojis(c.env.DB, page, pageSize, {
-    packId: pack.id,
-    format,
-    status,
-  });
-
-  return c.json(
-    {
-      success: true,
-      pack,
-      emojis: result.emojis.map((e) => enrichEmoji(e, c)),
-      meta: result.meta,
-      total: result.total,
-      page,
-      pageSize,
-    },
-    200,
-    {
-      "Cache-Control": "public, max-age=60, s-maxage=300",
-      "X-Total-Count": String(result.total),
+app.on(["GET", "HEAD"], "/api/v1/packs/:id", (c) =>
+  withCachedJson(c, 300, async () => {
+    const packId = c.req.param("id");
+    const pack = await getPackByIdOrSlug(c.env.DB, packId);
+    if (!pack) {
+      return {
+        status: 404,
+        payload: { success: false, error: "PACK_NOT_FOUND", message: "Pack not found" },
+      };
     }
-  );
-});
+
+    const packCond = await buildPackCondition(c.env.DB, pack.id);
+    const emojiCount = await getScalarCount(
+      c.env.DB,
+      `SELECT COUNT(*) AS count FROM emojis WHERE ${packCond.clause}`,
+      packCond.params
+    );
+
+    const includeEmojis = c.req.query("include_emojis") === "true";
+    let emojis: unknown[] | undefined;
+    let cdn: unknown;
+    if (includeEmojis) {
+      const { page, pageSize } = parsePageParams(c, 50, 100);
+      const list = await queryEmojis(c.env.DB, page, pageSize, {
+        packId: pack.id,
+        status: "all",
+      });
+      const serialized = serializeEmojis(c, list.emojis);
+      emojis = serialized.items;
+      cdn = serialized.cdn;
+    }
+
+    return {
+      payload: {
+        success: true,
+        pack: {
+          ...pack,
+          file_count: Number(pack.file_count ?? 0) > 0 ? Number(pack.file_count) : emojiCount,
+          emoji_count: emojiCount,
+        },
+        emoji_count: emojiCount,
+        ...(emojis ? { emojis } : {}),
+        ...(cdn ? { cdn } : {}),
+      },
+    };
+  })
+);
+
+app.on(["GET", "HEAD"], "/api/v1/packs/:id/emojis", (c) =>
+  withCachedJson(c, 300, async () => {
+    const packId = c.req.param("id");
+    const pack = await getPackByIdOrSlug(c.env.DB, packId);
+    if (!pack) {
+      return {
+        status: 404,
+        payload: { success: false, error: "PACK_NOT_FOUND", message: "Pack not found" },
+      };
+    }
+
+    const { page, pageSize } = parsePageParams(c, 50, 100);
+    const format = c.req.query("format") || null;
+    const status = c.req.query("status") || "published";
+    const result = await queryEmojis(c.env.DB, page, pageSize, {
+      packId: pack.id,
+      format,
+      status,
+    });
+    const serialized = serializeEmojis(c, result.emojis);
+
+    return {
+      payload: {
+        success: true,
+        pack,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta: result.meta,
+        total: result.total,
+        page,
+        pageSize,
+      },
+      extraHeaders: { "X-Total-Count": String(result.total) },
+    };
+  })
+);
 
 // --- Emojis API (static sub-routes MUST precede /:id) ---
 
-app.get("/api/v1/emojis", async (c) => {
-  const { page, pageSize } = parsePageParams(c, 50, 100);
-  const format = c.req.query("format") || null;
-  if (format && !SUPPORTED_ASSET_FORMATS.has(format.toLowerCase())) {
-    return c.json(
-      { success: false, error: "INVALID_FORMAT", message: `Unsupported format: ${format}` },
-      400
-    );
-  }
+app.on(["GET", "HEAD"], "/api/v1/emojis", (c) =>
+  withCachedJson(c, 300, async () => {
+    const { page, pageSize } = parsePageParams(c, 50, 100);
+    const format = c.req.query("format") || null;
+    if (format && !SUPPORTED_ASSET_FORMATS.has(format.toLowerCase())) {
+      return {
+        status: 400,
+        payload: {
+          success: false,
+          error: "INVALID_FORMAT",
+          message: `Unsupported format: ${format}`,
+        },
+      };
+    }
 
-  const status = c.req.query("status") || null;
-  const packId = c.req.query("pack_id") ?? c.req.query("pack") ?? null;
-  const category = c.req.query("category") || null;
-  const q = c.req.query("q") || null;
+    const status = c.req.query("status") || null;
+    const packId = c.req.query("pack_id") ?? c.req.query("pack") ?? null;
+    const category = c.req.query("category") || null;
+    const q = (c.req.query("q") || "").slice(0, 100) || null;
 
-  const result = await queryEmojis(c.env.DB, page, pageSize, {
-    format,
-    status,
-    packId,
-    category,
-    q,
-  });
+    const result = await queryEmojis(c.env.DB, page, pageSize, {
+      format,
+      status,
+      packId,
+      category,
+      q,
+    });
+    const serialized = serializeEmojis(c, result.emojis);
 
-  return c.json(
-    {
-      success: true,
-      emojis: result.emojis.map((e) => enrichEmoji(e, c)),
-      meta: result.meta,
-      total: result.total,
+    return {
+      payload: {
+        success: true,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta: result.meta,
+        total: result.total,
+        page,
+        pageSize,
+      },
+      extraHeaders: { "X-Total-Count": String(result.total) },
+    };
+  })
+);
+
+app.on(["GET", "HEAD"], "/api/v1/emojis/batch", (c) =>
+  withCachedJson(c, 600, async () => {
+    const rawIds = c.req.query("ids");
+    const ids = parseBatchIds(rawIds, 50);
+    if (ids.length === 0) {
+      return {
+        status: 400,
+        payload: {
+          success: false,
+          error: "IDS_REQUIRED",
+          message: "Provide comma-separated emoji IDs via ?ids=id1,id2 (max 50)",
+        },
+      };
+    }
+
+    const placeholders = ids.map(() => "?").join(", ");
+    const lowerIds = ids.map((id) => id.toLowerCase());
+    const rowsRes = await c.env.DB.prepare(
+      `SELECT id, pack_id, name, slug, category, format, storage_key, file_size, sha256, status
+       FROM emojis
+       WHERE id IN (${placeholders}) OR sha256 IN (${placeholders})`
+    )
+      .bind(...ids, ...lowerIds)
+      .all<EmojiRecord>();
+
+    const byKey = new Map<string, EmojiRecord>();
+    for (const row of rowsRes.results ?? []) {
+      byKey.set(row.id, row);
+      byKey.set(row.sha256.toLowerCase(), row);
+    }
+
+    const ordered: EmojiRecord[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const match = byKey.get(id) ?? byKey.get(id.toLowerCase());
+      if (match && !seen.has(match.id)) {
+        seen.add(match.id);
+        ordered.push(match);
+      }
+    }
+
+    const serialized = serializeEmojis(c, ordered);
+    return {
+      payload: {
+        success: true,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        count: ordered.length,
+        requested: ids.length,
+      },
+      extraHeaders: { "X-Total-Count": String(ordered.length) },
+    };
+  })
+);
+
+app.on(["GET", "HEAD"], "/api/v1/emojis/featured", (c) =>
+  withCachedJson(c, 300, async () => {
+    const { page, pageSize } = parsePageParams(c, 24, 100);
+    const result = await queryEmojis(c.env.DB, page, pageSize, { status: "published" });
+    const serialized = serializeEmojis(c, result.emojis);
+    return {
+      payload: {
+        success: true,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta: result.meta,
+        total: result.total,
+      },
+    };
+  })
+);
+
+app.on(["GET", "HEAD"], "/api/v1/emojis/recent", (c) =>
+  withCachedJson(c, 300, async () => {
+    const { page, pageSize } = parsePageParams(c, 24, 100);
+    const result = await queryEmojis(
+      c.env.DB,
       page,
       pageSize,
-    },
-    200,
-    {
-      "Cache-Control": "public, max-age=60, s-maxage=300",
-      "X-Total-Count": String(result.total),
-    }
-  );
-});
+      { status: "published" },
+      "ORDER BY rowid DESC"
+    );
+    const serialized = serializeEmojis(c, result.emojis);
+    return {
+      payload: {
+        success: true,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta: result.meta,
+        total: result.total,
+      },
+    };
+  })
+);
 
-app.get("/api/v1/emojis/featured", async (c) => {
-  const { page, pageSize } = parsePageParams(c, 24, 100);
-  const result = await queryEmojis(c.env.DB, page, pageSize, { status: "published" });
-  return c.json(
-    {
-      success: true,
-      emojis: result.emojis.map((e) => enrichEmoji(e, c)),
-      meta: result.meta,
-      total: result.total,
-    },
-    200,
-    { "Cache-Control": "public, max-age=60, s-maxage=300" }
-  );
-});
-
-app.get("/api/v1/emojis/recent", async (c) => {
-  const { page, pageSize } = parsePageParams(c, 24, 100);
-  const result = await queryEmojis(
-    c.env.DB,
-    page,
-    pageSize,
-    { status: "published" },
-    "ORDER BY rowid DESC"
-  );
-  return c.json(
-    {
-      success: true,
-      emojis: result.emojis.map((e) => enrichEmoji(e, c)),
-      meta: result.meta,
-      total: result.total,
-    },
-    200,
-    { "Cache-Control": "public, max-age=60, s-maxage=300" }
-  );
-});
-
-app.get("/api/v1/emojis/popular", async (c) => {
-  const { page, pageSize } = parsePageParams(c, 24, 100);
-  const result = await queryEmojis(
-    c.env.DB,
-    page,
-    pageSize,
-    { status: "published" },
-    "ORDER BY file_size ASC, id ASC"
-  );
-  return c.json(
-    {
-      success: true,
-      emojis: result.emojis.map((e) => enrichEmoji(e, c)),
-      meta: result.meta,
-      total: result.total,
-    },
-    200,
-    { "Cache-Control": "public, max-age=60, s-maxage=300" }
-  );
-});
+app.on(["GET", "HEAD"], "/api/v1/emojis/popular", (c) =>
+  withCachedJson(c, 300, async () => {
+    const { page, pageSize } = parsePageParams(c, 24, 100);
+    const result = await queryEmojis(
+      c.env.DB,
+      page,
+      pageSize,
+      { status: "published" },
+      "ORDER BY file_size ASC, id ASC"
+    );
+    const serialized = serializeEmojis(c, result.emojis);
+    return {
+      payload: {
+        success: true,
+        emojis: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta: result.meta,
+        total: result.total,
+      },
+    };
+  })
+);
 
 app.get("/api/v1/emojis/random", async (c) => {
   const emoji = await c.env.DB.prepare(
@@ -993,135 +1246,140 @@ app.on(["GET", "HEAD"], "/api/v1/emojis/:id/file", async (c) => {
   return streamEmojiFile(c, emoji);
 });
 
-app.get("/api/v1/emojis/:id/asset", async (c) => {
-  const emoji = await getEmojiByIdOrSlug(c.env.DB, c.req.param("id"));
-  if (!emoji) {
-    return c.json({ success: false, error: "EMOJI_NOT_FOUND", message: "Emoji not found" }, 404);
+app.on(["GET", "HEAD"], "/api/v1/emojis/:id/asset", async (c) => {
+  // Optional raw streaming or redirect modes bypass JSON cache.
+  if (c.req.query("raw") === "1" || c.req.query("redirect") === "1") {
+    const emoji = await getEmojiByIdOrSlug(c.env.DB, c.req.param("id"));
+    if (!emoji) {
+      return jsonWithMethod(
+        c,
+        { success: false, error: "EMOJI_NOT_FOUND", message: "Emoji not found" },
+        404
+      );
+    }
+    if (c.req.query("raw") === "1") return streamEmojiFile(c, emoji);
+    return c.redirect(enrichEmoji(emoji, c).asset_url, 302);
   }
 
-  // Optional raw streaming or redirect modes for drop-in client compatibility.
-  if (c.req.query("raw") === "1") {
-    return streamEmojiFile(c, emoji);
-  }
-
-  const enriched = enrichEmoji(emoji, c);
-  if (c.req.query("redirect") === "1") {
-    return c.redirect(enriched.asset_url, 302);
-  }
-
-  return c.json(
-    {
-      success: true,
-      id: emoji.id,
-      asset_url: enriched.asset_url,
-      fallback_url: enriched.fallback_url,
-      jsdelivr_url: enriched.jsdelivr_url,
-      raw_url: enriched.raw_url,
-      proxy_url: enriched.proxy_url,
-      asset_path: enriched.asset_path,
-      cdn_provider: enriched.cdn_provider,
-      format: emoji.format,
-      content_type: enriched.content_type,
-      name: emoji.name,
-      sha256: emoji.sha256,
-      file_size: Number(emoji.file_size ?? 0),
-    },
-    200,
-    { "Cache-Control": "public, max-age=86400, s-maxage=86400" }
-  );
+  return withCachedJson(c, 3600, async () => {
+    const emoji = await getEmojiByIdOrSlug(c.env.DB, c.req.param("id"));
+    if (!emoji) {
+      return {
+        status: 404,
+        payload: { success: false, error: "EMOJI_NOT_FOUND", message: "Emoji not found" },
+      };
+    }
+    const enriched = enrichEmoji(emoji, c);
+    return {
+      payload: {
+        success: true,
+        id: emoji.id,
+        asset_url: enriched.asset_url,
+        fallback_url: enriched.fallback_url,
+        jsdelivr_url: enriched.jsdelivr_url,
+        raw_url: enriched.raw_url,
+        proxy_url: enriched.proxy_url,
+        asset_path: enriched.asset_path,
+        cdn_provider: enriched.cdn_provider,
+        format: emoji.format,
+        content_type: enriched.content_type,
+        name: emoji.name,
+        sha256: emoji.sha256,
+        file_size: Number(emoji.file_size ?? 0),
+      },
+    };
+  });
 });
 
-app.get("/api/v1/emojis/:id", async (c) => {
-  const emoji = await getEmojiByIdOrSlug(c.env.DB, c.req.param("id"));
-  if (!emoji) {
-    return c.json({ success: false, error: "EMOJI_NOT_FOUND", message: "Emoji not found" }, 404);
-  }
-  return c.json(
-    { success: true, emoji: enrichEmoji(emoji, c) },
-    200,
-    { "Cache-Control": "public, max-age=300, s-maxage=3600" }
-  );
-});
+app.on(["GET", "HEAD"], "/api/v1/emojis/:id", (c) =>
+  withCachedJson(c, 600, async () => {
+    const emoji = await getEmojiByIdOrSlug(c.env.DB, c.req.param("id"));
+    if (!emoji) {
+      return {
+        status: 404,
+        payload: { success: false, error: "EMOJI_NOT_FOUND", message: "Emoji not found" },
+      };
+    }
+    return { payload: { success: true, emoji: enrichEmoji(emoji, c) } };
+  })
+);
 
 // --- Search API ---
 
-app.get("/api/v1/search", async (c) => {
-  const query = (c.req.query("q") ?? "").trim();
-  const { page, pageSize } = parsePageParams(c, 50, 100);
-  const format = c.req.query("format") || null;
-  const category = c.req.query("category") || null;
-  const packId = c.req.query("pack_id") ?? c.req.query("pack") ?? null;
-  const status = c.req.query("status") || "published";
+app.on(["GET", "HEAD"], "/api/v1/search", (c) =>
+  withCachedJson(c, 120, async () => {
+    const query = (c.req.query("q") ?? "").trim().slice(0, 100);
+    const { page, pageSize } = parsePageParams(c, 50, 100);
+    const format = c.req.query("format") || null;
+    const category = c.req.query("category") || null;
+    const packId = c.req.query("pack_id") ?? c.req.query("pack") ?? null;
+    const status = c.req.query("status") || "published";
 
-  if (!query && !format && !category && !packId) {
-    const emptyMeta = paginationMeta(0, { page, pageSize });
-    return c.json(
-      {
+    if (!query && !format && !category && !packId) {
+      const emptyMeta = paginationMeta(0, { page, pageSize });
+      return {
+        payload: {
+          success: true,
+          results: [],
+          meta: emptyMeta,
+          total: 0,
+          query: "",
+          count: 0,
+          page,
+          pageSize,
+        },
+      };
+    }
+
+    const orderSql = query
+      ? "ORDER BY CASE WHEN LOWER(name) = LOWER(?) THEN 0 WHEN LOWER(name) LIKE LOWER(?) ESCAPE '\\' THEN 1 ELSE 2 END, name ASC, id ASC"
+      : "ORDER BY name ASC, id ASC";
+
+    const offset = (page - 1) * pageSize;
+    const { whereSql, params } = await buildEmojiWhere(c.env.DB, {
+      q: query || null,
+      format,
+      category,
+      packId,
+      status,
+    });
+
+    const orderParams = query ? [query, `${escapeLikePattern(query)}%`] : [];
+    const listSql = `
+      SELECT id, pack_id, name, slug, category, format, storage_key, file_size, sha256, status
+      FROM emojis
+      ${whereSql}
+      ${orderSql}
+      LIMIT ? OFFSET ?
+    `;
+    const countSql = `SELECT COUNT(*) AS count FROM emojis ${whereSql}`;
+
+    const [listRes, total] = await Promise.all([
+      c.env.DB.prepare(listSql)
+        .bind(...params, ...orderParams, pageSize, offset)
+        .all<EmojiRecord>(),
+      getScalarCount(c.env.DB, countSql, params),
+    ]);
+
+    const serialized = serializeEmojis(c, listRes.results ?? []);
+    const meta = paginationMeta(total, { page, pageSize });
+
+    return {
+      payload: {
         success: true,
-        results: [],
-        meta: emptyMeta,
-        total: 0,
-        query: "",
-        count: 0,
+        results: serialized.items,
+        ...(serialized.cdn ? { cdn: serialized.cdn } : {}),
+        meta,
+        total,
+        query,
+        count: serialized.items.length,
         page,
         pageSize,
       },
-      200,
-      { "Cache-Control": "public, max-age=30" }
-    );
-  }
-
-  const orderSql = query
-    ? "ORDER BY CASE WHEN LOWER(name) = LOWER(?) THEN 0 WHEN LOWER(name) LIKE LOWER(?) ESCAPE '\\' THEN 1 ELSE 2 END, name ASC, id ASC"
-    : "ORDER BY name ASC, id ASC";
-
-  const offset = (page - 1) * pageSize;
-  const { whereSql, params } = await buildEmojiWhere(c.env.DB, {
-    q: query || null,
-    format,
-    category,
-    packId,
-    status,
-  });
-
-  const orderParams = query ? [query, `${escapeLikePattern(query)}%`] : [];
-  const listSql = `
-    SELECT id, pack_id, name, slug, category, format, storage_key, file_size, sha256, status
-    FROM emojis
-    ${whereSql}
-    ${orderSql}
-    LIMIT ? OFFSET ?
-  `;
-  const countSql = `SELECT COUNT(*) AS count FROM emojis ${whereSql}`;
-
-  const [listRes, total] = await Promise.all([
-    c.env.DB.prepare(listSql)
-      .bind(...params, ...orderParams, pageSize, offset)
-      .all<EmojiRecord>(),
-    getScalarCount(c.env.DB, countSql, params),
-  ]);
-
-  const enriched = (listRes.results ?? []).map((e) => enrichEmoji(e, c));
-  const meta = paginationMeta(total, { page, pageSize });
-
-  return c.json(
-    {
-      success: true,
-      results: enriched,
-      meta,
-      total,
-      query,
-      count: enriched.length,
-      page,
-      pageSize,
-    },
-    200,
-    {
-      "Cache-Control": "public, max-age=30, s-maxage=120",
-      "X-Total-Count": String(total),
-    }
-  );
-});
+      extraHeaders: { "X-Total-Count": String(total) },
+    };
+  })
+);
 
 // --- Usage API (simplified in GitHub + D1 hybrid mode) ---
 
@@ -1208,6 +1466,10 @@ export const onFetch = async (
     );
   }
 };
+
+export function clearMemoryCache(): void {
+  MEM_CACHE.clear();
+}
 
 export { app };
 

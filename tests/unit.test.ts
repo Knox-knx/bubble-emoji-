@@ -15,12 +15,17 @@ import {
 import { normalizePagination, paginationMeta } from "../src/lib/db";
 import {
   buildAssetUrls,
+  canonicalCacheUrl,
+  computeWeakEtag,
   escapeLikePattern,
   fetchAssetWithFallback,
   formatToContentType,
+  getCdnTemplates,
   getGitHubConfig,
   parseAllowedOrigins,
+  parseBatchIds,
   resolveAssetPath,
+  toCompactEmoji,
 } from "../src/lib/github";
 import { isSafeName, validateFile, validateManifestStructure } from "../src/lib/import";
 
@@ -251,5 +256,93 @@ describe("import validators (future API readiness)", () => {
     expect(validateManifestStructure([{ ...validEntry, filename: "../bad.tgs" }]).valid).toBe(
       false
     );
+  });
+});
+
+describe("low-load caching, compact payloads & universal SDK", () => {
+  it("canonicalizes query parameter ordering and computes deterministic weak ETags", () => {
+    expect(canonicalCacheUrl("https://a.test/api/v1/emojis?page=1&format=tgs&compact=1")).toBe(
+      canonicalCacheUrl("https://a.test/api/v1/emojis?compact=1&page=1&format=tgs")
+    );
+    const e1 = computeWeakEtag('{"ok":true}');
+    const e2 = computeWeakEtag('{"ok":true}');
+    const e3 = computeWeakEtag('{"ok":false}');
+    expect(e1).toMatch(/^W\/"[0-9a-f]{16}-\d+"$/);
+    expect(e1).toBe(e2);
+    expect(e1).not.toBe(e3);
+  });
+
+  it("builds compact emoji objects, CDN templates, and deduplicated capped batch IDs", () => {
+    const cfg = getGitHubConfig({
+      GITHUB_REPO: "Knox-knx/bubble-emoji-",
+      GITHUB_BRANCH: "main",
+      ASSET_CDN: "jsdelivr",
+    });
+    const sha = "a".repeat(64);
+    const compact = toCompactEmoji(cfg, {
+      id: "id1",
+      name: "Heart",
+      slug: "heart",
+      category: "expressions",
+      format: "tgs",
+      sha256: sha,
+      file_size: 1234,
+      storage_key: `tgs/${sha}.tgs`,
+    });
+    expect(compact).toEqual({
+      id: "id1",
+      n: "Heart",
+      s: "heart",
+      c: "expressions",
+      f: "tgs",
+      h: sha,
+      sz: 1234,
+      url: `https://cdn.jsdelivr.net/gh/Knox-knx/bubble-emoji-@main/github-storage/assets/tgs/${sha}.tgs`,
+    });
+    expect(getCdnTemplates(cfg, "https://bubble.test").proxy_template).toBe(
+      "https://bubble.test/api/v1/emojis/{id}/file"
+    );
+    expect(parseBatchIds(" a, b, a, , c ")).toEqual(["a", "b", "c"]);
+    expect(parseBatchIds(Array.from({ length: 80 }, (_, i) => `id${i}`).join(","), 50)).toHaveLength(
+      50
+    );
+  });
+
+  it("runs public/sdk/bubble-emoji.js in zero-load CDN mode against real public/catalogue/lite.json", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const litePath = path.resolve(process.cwd(), "public/catalogue/lite.json");
+    const liteJson = JSON.parse(fs.readFileSync(litePath, "utf8"));
+    expect(liteJson.items.length).toBe(1594);
+    expect(liteJson.packs.length).toBe(18);
+    expect(liteJson.cats.length).toBe(11);
+
+    const sdk = await import("../public/sdk/bubble-emoji.js");
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify(liteJson), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    const client = sdk.createClient({
+      baseUrl: "https://bubble.test",
+      mode: "cdn",
+      storage: false,
+      fetch: mockFetch,
+    });
+
+    const bs = await client.bootstrap();
+    expect(bs.source).toBe("cdn");
+    expect(bs.stats.total_emojis).toBe(1594);
+    const searched = await client.search("red heart", { pageSize: 5 });
+    expect(searched.source).toBe("cdn");
+    expect(searched.total).toBeGreaterThan(0);
+    expect(searched.results[0].name).toBe("Red Heart");
+    const batch = await client.resolveBatch([searched.results[0].id, searched.results[0].id]);
+    expect(batch.length).toBe(1);
+    const bday = await client.packEmojis("birthday-collection", { pageSize: 10 });
+    expect(bday.total).toBe(60);
+    // Only 1 network fetch happened (lite.json) across ALL operations!
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

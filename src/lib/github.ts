@@ -242,3 +242,91 @@ export function parseAllowedOrigins(raw: string | undefined): string | string[] 
     .filter(Boolean);
   return list.length === 0 ? "*" : list;
 }
+
+/** Build a canonical URL string with sorted query parameters for high cache hit rates. */
+export function canonicalCacheUrl(rawUrl: string): string {
+  const url = new URL(rawUrl);
+  const pairs = Array.from(url.searchParams.entries()).sort(([ak, av], [bk, bv]) =>
+    ak === bk ? av.localeCompare(bv) : ak.localeCompare(bk)
+  );
+  url.search = "";
+  for (const [k, v] of pairs) {
+    url.searchParams.append(k, v);
+  }
+  return url.toString();
+}
+
+/** Fast deterministic weak ETag (FNV-1a 64-bit) so responses avoid heavy hashing overhead. */
+export function computeWeakEtag(payload: string): string {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= BigInt(payload.charCodeAt(i));
+    hash = BigInt.asUintN(64, hash * prime);
+  }
+  return `W/"${hash.toString(16).padStart(16, "0")}-${payload.length}"`;
+}
+
+export interface CompactEmojiItem {
+  id: string;
+  n: string;
+  s: string;
+  c: string;
+  f: string;
+  h: string;
+  sz: number;
+  url: string;
+}
+
+/** Return top-level CDN base URLs so compact payloads omit repeated URL prefixes. */
+export function getCdnTemplates(config: GitHubStorageConfig, requestOrigin?: string) {
+  const primaryBase =
+    config.cdn === "raw"
+      ? `https://raw.githubusercontent.com/${config.repo}/${encodePathSegments(config.branch)}/${encodePathSegments(config.prefix)}`
+      : `https://cdn.jsdelivr.net/gh/${config.repo}@${encodeURIComponent(config.branch)}/${encodePathSegments(config.prefix)}`;
+  const rawBase = `https://raw.githubusercontent.com/${config.repo}/${encodePathSegments(config.branch)}/${encodePathSegments(config.prefix)}`;
+  const origin = requestOrigin ? requestOrigin.replace(/\/+$/, "") : "";
+  return {
+    provider: config.cdn,
+    primary: primaryBase,
+    raw: rawBase,
+    proxy_template: `${origin}/api/v1/emojis/{id}/file`,
+  };
+}
+
+/** Compact emoji representation (~5x smaller JSON than full URL object). */
+export function toCompactEmoji(
+  config: GitHubStorageConfig,
+  emoji: Pick<EmojiRecord, "id" | "name" | "slug" | "category" | "format" | "sha256" | "file_size" | "storage_key">
+): CompactEmojiItem {
+  const assetPath = resolveAssetPath(emoji);
+  const url =
+    config.cdn === "raw"
+      ? buildRawGitHubUrl(config, assetPath)
+      : buildJsDelivrUrl(config, assetPath);
+  return {
+    id: emoji.id,
+    n: emoji.name,
+    s: emoji.slug,
+    c: emoji.category ?? "",
+    f: emoji.format,
+    h: emoji.sha256,
+    sz: Number(emoji.file_size ?? 0),
+    url,
+  };
+}
+
+/** Parse, trim, deduplicate, and cap comma-separated emoji IDs for batch lookups. */
+export function parseBatchIds(raw: string | undefined, maxIds = 50): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const id = part.trim();
+    if (!id || id.length > 128 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= maxIds) break;
+  }
+  return out;
+}

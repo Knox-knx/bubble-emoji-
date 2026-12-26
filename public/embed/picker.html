@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BUBBLE Emoji Picker</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+  }
+  bubble-emoji-picker {
+    width: 100%;
+    height: 100%;
+  }
+</style>
+</head>
+<body>
+<bubble-emoji-picker id="picker"></bubble-emoji-picker>
+<script src="/sdk/bubble-emoji.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const picker = document.getElementById("picker");
+  const theme = params.get("theme");
+  const format = params.get("format");
+  const category = params.get("category");
+  const pageSize = params.get("page_size") || params.get("pageSize");
+  const placeholder = params.get("placeholder");
+  const targetOriginParam = params.get("targetOrigin");
+
+  // Restrict postMessage targetOrigin when provided (must be a valid http(s) origin).
+  let targetOrigin = "*";
+  if (targetOriginParam) {
+    try {
+      const parsed = new URL(targetOriginParam);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        targetOrigin = parsed.origin;
+      }
+    } catch {
+      targetOrigin = "*";
+    }
+  }
+
+  if (theme) picker.setAttribute("theme", theme === "light" ? "light" : "dark");
+  if (format) picker.setAttribute("format", format);
+  if (category) picker.setAttribute("category", category);
+  if (pageSize) picker.setAttribute("page-size", pageSize);
+  if (placeholder) picker.setAttribute("placeholder", placeholder);
+
+  picker.addEventListener("bubble-select", (ev) => {
+    const emoji = ev.detail;
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        { type: "bubble-emoji:select", emoji },
+        targetOrigin
+      );
+    }
+  });
+</script>
+</body>
+</html>
